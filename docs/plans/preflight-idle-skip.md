@@ -274,3 +274,11 @@ exit 3.
 - [ ] Push the branch, open the PR with the `pr` skill; ask the owner before
   editing the live automation (`orca automations edit ... --precheck ...
   --precheck-timeout 900`) and before the first measured precheck run.
+
+## Outcome (2026-12-13)
+
+PR #161 merged as `b023369`. A timed `preflight` on the coordinator checkout took
+447 s, found the coordinator idle and exited 3. Orca refused the 900 s precheck
+timeout (at most 600 s), so the owner chose 600 s; the live automation was edited to
+the merged precheck with that timeout. About 150 s of headroom remain, and a faster
+reconcile is tracked as Beads `contract-master-cu9`.
