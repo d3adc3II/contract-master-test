@@ -11,6 +11,10 @@ Run `review-gap` before `review-scan`: it records how far the checkout is behind
 `origin/<base>` and what was merged outside the governance path, and it never changes
 `pr_reviews` or merges. Run it even when `review-refresh` refuses.
 
+A PR labelled `owner-merge` is recorded `ineligible` with "Owner merges this PR": the
+person merges it. Do not review, merge or escalate it; it returns to `verifying` on
+the first scan after the label is removed.
+
 For each `verifying` governance record, run `review-inspect` in a clean checkout of the
 exact head, have Antigravity judge it with `antigravity-verify` (or `codex-verify` when
 it defers; see "Independent verification" in the Orca coordination doc), then record

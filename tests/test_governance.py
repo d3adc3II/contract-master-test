@@ -368,6 +368,29 @@ class IntakeTests(GovernanceFixture):
                 self.assertEqual(record["phase"], "ineligible")
                 self.assertIn(text, record["reason"])
 
+    def test_owner_merge_label_makes_pr_ineligible(self):
+        labelled = dict(pull(), labels=[{"name": "documentation"}, {"name": "owner-merge"}])
+        record = self.intake(pull=labelled)
+        self.assertEqual(record["phase"], "ineligible")
+        self.assertEqual(record["reason"], "Owner merges this PR")
+
+    def test_unlabelled_and_other_labels_stay_eligible(self):
+        cases = {"no labels key": pull(),
+                 "empty labels": dict(pull(), labels=[]),
+                 "other labels": dict(pull(), labels=[{"name": "documentation"},
+                                                      {"name": "owner-merge-later"}])}
+        for name, value in cases.items():
+            with self.subTest(name=name):
+                self.setUp()
+                self.assertEqual(self.intake(pull=value)["phase"], "verifying")
+
+    def test_removing_owner_merge_label_makes_pr_eligible_again(self):
+        labelled = dict(pull(), labels=[{"name": "owner-merge"}])
+        self.assertEqual(self.intake(pull=labelled)["phase"], "ineligible")
+        record = self.intake(pull=dict(pull(), labels=[]))
+        self.assertEqual(record["phase"], "verifying")
+        self.assertIsNone(record["reason"])
+
     def test_forbidden_registry_changes_are_ineligible(self):
         def merge_identity(head):
             head["repositories"]["example/repo"]["merge_identity"] = {"login": "x", "type": "Bot"}
