@@ -111,6 +111,26 @@ class CoordinatorCostTests(unittest.TestCase):
             names = sorted(row["session"] for row in cost.sessions(Path(directory), limit=10))
         self.assertEqual(names, ["chained", "newline"])
 
+    def test_turns_that_start_with_preflight_count(self):
+        """docs/plans/preflight-idle-skip.md: a turn opens with `preflight --hold`, often never `turn-start`."""
+        def result(request, output):
+            return {"type": "user", "message": {"role": "user", "content": [
+                {"type": "tool_result", "tool_use_id": "t-" + request, "content": output}]}}
+
+        with tempfile.TemporaryDirectory() as directory:
+            self.write(directory, "idle", [
+                assistant("p1", usage(0, 10, 0), "python3 -m contract_master doctor && "
+                          "python3 -m contract_master preflight --hold > /tmp/p.json; echo $?"),
+                result("p1", '{"ok": true, "result": {"idle": true, "reason": null, "lease": null}}\n3')])
+            self.write(directory, "background", [
+                assistant("p2", usage(0, 10, 0), "python3 -m contract_master preflight --hold > /tmp/p.json"),
+                result("p2", "Command running in background with ID: b1. Output is being written to: /tmp/o")])
+            self.write(directory, "quoted", [
+                assistant("p3", usage(0, 10, 0), "python3 - <<'EOF'\nx = '&& python3 -m contract_master preflight'\nEOF"),
+                result("p3", "AssertionError: Lists differ\nFAILED (failures=1)")])
+            names = sorted(row["session"] for row in cost.sessions(Path(directory), limit=10))
+        self.assertEqual(names, ["backgrou", "idle"])
+
     def test_default_directory_follows_the_checkout_path(self):
         self.assertEqual(cost.default_directory(Path("/home/d3/orca/workspaces/Main/contract-master")).name,
                          "-home-d3-orca-workspaces-Main-contract-master")

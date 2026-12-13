@@ -1,9 +1,9 @@
 """Read-only parsing of Claude Code session transcripts (JSON lines).
 
 Shared by `scripts/coordinator_cost.py` and the follow-up warning hook. A lease call counts only
-when a Bash command ran `python3 -m contract_master turn-start|turn-end` as a command (not a grep,
-a quote or text) and its result shows success: a lease ID for `turn-start`, `"released": true`
-for `turn-end`.
+when a Bash command ran `python3 -m contract_master turn-start|turn-end|preflight` as a command (not
+a grep, a quote or text) and its result shows success: a lease ID for `turn-start`, `"released": true`
+for `turn-end`, preflight's JSON or a background start for `preflight` (counted as a start).
 """
 import json
 import re
@@ -11,9 +11,13 @@ import re
 _COMMAND = r"(?:^|[;&|(\n])\s*(?:[\w./-]*/)?python3?\s+-m\s+contract_master\s+{}\b"
 TURN_START = re.compile(_COMMAND.format("turn-start"))
 TURN_END = re.compile(_COMMAND.format("turn-end"))
+PREFLIGHT = re.compile(_COMMAND.format("preflight"))
 LEASE = re.compile(r'"lease":\s*"[0-9a-f]{16,}"')
 RELEASED = re.compile(r'"released":\s*true\b')
-SUCCESS = {"start": LEASE, "end": RELEASED}
+# A turn opens with `preflight --hold` (docs/plans/preflight-idle-skip.md): it ran when its result
+# is preflight's JSON or Claude Code's note that the command went to the background.
+RAN_PREFLIGHT = re.compile(r'"idle":\s*(?:true|false)\b|^Command running in background with ID:')
+SUCCESS = {"start": LEASE, "end": RELEASED, "preflight": RAN_PREFLIGHT}
 
 
 def events(path):
@@ -41,7 +45,9 @@ def _items(event):
 
 def _kind(item):
     command = str((item.get("input") or {}).get("command", ""))
-    return "start" if TURN_START.search(command) else "end" if TURN_END.search(command) else None
+    if TURN_START.search(command):
+        return "start"
+    return "end" if TURN_END.search(command) else "preflight" if PREFLIGHT.search(command) else None
 
 
 def lease_events(path):
@@ -63,11 +69,11 @@ def lease_events(path):
                     kind = pending.pop(str(item.get("tool_use_id")))
                     output = item.get("content")
                     if SUCCESS[kind].search(output if isinstance(output, str) else json.dumps(output)):
-                        yield kind
+                        yield "start" if kind == "preflight" else kind
 
 
 def ran_turn_start(path):
-    """True when a `turn-start` command in this transcript got the lease back."""
+    """True when a `turn-start` command in this transcript got the lease back, or a `preflight` ran."""
     return "start" in lease_events(path)
 
 
