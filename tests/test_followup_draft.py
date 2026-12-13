@@ -321,9 +321,7 @@ class FollowupDocsTests(unittest.TestCase):
         phases = self.read("docs/operations/coordinator-phases.md")
         self.assertIn("draft-followup", phases)
         self.assertIn("superpowers:systematic-debugging", phases)
-        self.assertIn("Until the outbox can send `draft_issue` (D3S-228), do not run "
-                      "`draft-followup`: an unsent kind would stop the ordered outbox; "
-                      "record HANDOFF as today.", phases)
+        self.assertNotIn("Until the outbox can send `draft_issue`", phases)
 
     def test_contracts_name_the_followup_draft_and_payload(self):
         contract = self.read("docs/contracts/v1.md")

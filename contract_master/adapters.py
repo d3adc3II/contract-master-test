@@ -279,8 +279,10 @@ class LinearTransport:
         return "<!-- contract-master:" + digest(entry["key"]) + " -->"
 
     def _lookup(self, entry):
-        full = self.orca.issue(entry["issue"], self.workspace)
         payload = json.loads(entry["payload"])
+        if payload["kind"] == "draft_issue":
+            return self._lookup_draft(entry, payload)
+        full = self.orca.issue(entry["issue"], self.workspace)
         if payload["kind"] == "status":
             if full["issue"]["state"]["name"] == payload["state"]:
                 return {"observed_state": payload["state"]}, full
@@ -290,19 +292,82 @@ class LinearTransport:
                     return {"comment_id": comment["id"], "reconciled": True}, full
         return None, full
 
+    def _lookup_draft(self, entry, payload):
+        """Find the follow-up by its visible key digest in the payload project; never write."""
+        key_digest = digest(entry["key"])
+        found = [issue for issue in self.orca.project_issues(payload["project"], self.workspace)
+                 if key_digest in (issue.get("description") or "")]
+        if not found:
+            return None, None
+        if len(found) > 1:
+            raise ContractError("More than one follow-up issue carries outbox key " + key_digest)
+        summary = found[0]
+        full = self.orca.issue(summary["identifier"], self.workspace)
+        related = any(relation.get("type") == "related"
+                      and (relation.get("relatedIssue") or {}).get("identifier") == payload["related"]
+                      for relation in full.get("relations") or [])
+        if not related:
+            return None, full
+        issue = full["issue"]
+        return {"issue_id": issue["id"], "identifier": issue["identifier"], "related": True}, full
+
     def lookup(self, entry):
         receipt, _ = self._lookup(entry)
         return receipt
 
+    @staticmethod
+    def _validate_draft(payload):
+        """Refuse an unsafe draft before any provider read or write."""
+        if set(payload) != {"kind", "title", "body", "team", "project", "labels", "related"}:
+            raise ContractError("draft_issue payload must carry exactly kind, title, body, team, project, "
+                                "labels and related")
+        labels = payload["labels"]
+        if not isinstance(labels, list) or APPROVAL_LABEL not in labels:
+            raise ContractError("draft_issue payload must carry needs-approval")
+
+    def _send_draft(self, entry, payload, found, authorize):
+        key_digest = digest(entry["key"])
+        body = (payload["body"].rstrip() + "\n\nContract Master outbox key: " + key_digest + "\n\n"
+                + self.marker(entry))
+        if found is None:
+            if authorize is not None:
+                authorize()
+            labels = []
+            for label in payload["labels"]:
+                labels += ["--label", label]
+            receipt = self.orca.call("linear", "create", "--title", payload["title"], "--team", payload["team"],
+                                     "--project", payload["project"], *labels, "--workspace", self.workspace,
+                                     "--body-file", "-", body=body)
+            created = receipt.get("issue") if isinstance(receipt, dict) else receipt
+            if not isinstance(created, dict) or not all(
+                    isinstance(created.get(field), str) and created[field] for field in ("id", "identifier")):
+                raise ProviderError("Unreadable create receipt")
+            issue_id, identifier = created["id"], created["identifier"]
+        else:
+            issue_id, identifier = found["issue"]["id"], found["issue"]["identifier"]
+        if authorize is not None:
+            authorize()
+        self.orca.call("linear", "relation", "add", identifier, "--related", payload["related"],
+                       "--type", "related", "--workspace", self.workspace)
+        return {"issue_id": issue_id, "identifier": identifier, "related": True}
+
     def send(self, entry, authorize=None):
         payload = json.loads(entry["payload"])
+        if payload["kind"] == "draft_issue":
+            self._validate_draft(payload)
         # Read first also handles a previous accepted write whose local ack was interrupted.
         try:
             existing, full = self._lookup(entry)
         except Exception as exc:
+            # An ambiguous duplicate draft is a contract fault, not an outage; keep it typed.
+            if payload["kind"] == "draft_issue" and isinstance(exc, ContractError) \
+                    and not isinstance(exc, ProviderError):
+                raise
             raise BeforeSendError("Linear unavailable before any write") from exc
         if existing:
             return existing
+        if payload["kind"] == "draft_issue":
+            return self._send_draft(entry, payload, full, authorize)
         if payload["kind"] == "comment":
             if authorize is not None:
                 authorize()
