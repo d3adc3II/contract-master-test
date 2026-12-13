@@ -65,7 +65,9 @@ Not in `LEASE_COMMANDS`, because it takes its own lease. In order:
    fast-forward to a merge that changed it (PR #161 review). No ownership tokens.
 5. `finally`: end the lease, unless `--hold` was given and the result is not idle.
    In that case the lease is returned and the turn continues on it. An exception
-   always ends the lease and propagates (non-zero exit), never idle.
+   always ends the lease and propagates (non-zero exit), never idle. If writing the result
+   fails after a kept lease, the CLI ends that lease before the error propagates, so
+   the fallback `turn-start` is not refused (PR #161 review).
 6. Exit code **3** only for a confirmed idle result. Every other result, including a
    crash, uses another code, so a broken preflight launches Claude.
 

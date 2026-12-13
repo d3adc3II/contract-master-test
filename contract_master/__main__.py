@@ -467,7 +467,13 @@ def review_commands(store, registry, args):
 def main():
     args = parser().parse_args()
     result = run(args)
-    print(json.dumps({"ok": True, "result": result}, indent=2))
+    try:
+        print(json.dumps({"ok": True, "result": result}, indent=2))
+    except BaseException:
+        # `preflight --hold` keeps its lease only for a turn that reads this result.
+        if args.command == "preflight" and result.get("lease"):
+            turns.TurnLease(Store(args.database)).end(result["lease"])
+        raise
     if args.command == "preflight" and result.get("idle") is True:
         sys.exit(preflight.IDLE_EXIT)
 

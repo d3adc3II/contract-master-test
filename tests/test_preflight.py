@@ -245,6 +245,27 @@ class PreflightCliTests(unittest.TestCase):
         code, _ = self.main_exit({"idle": False, "reason": "queued"})
         self.assertIsNone(code)
 
+    def test_held_lease_is_released_when_the_result_cannot_be_written(self):
+        """PR #161 review: a kept lease must not outlive a result the turn never sees."""
+        from unittest import mock
+        from contract_master import __main__ as cli
+
+        class Broken:
+            def write(self, text):
+                raise OSError("No space left on device")
+
+            def flush(self):
+                pass
+
+        lease = TurnLease(Store(self.database))
+        held = lease.start()["lease"]
+        argv = ["contract_master", "--database", self.database, "preflight", "--hold"]
+        with mock.patch.object(cli, "run", return_value={"idle": False, "reason": "queued", "lease": held}), \
+                mock.patch("sys.argv", argv), mock.patch("sys.stdout", Broken()):
+            with self.assertRaises(OSError):
+                cli.main()
+        self.assertTrue(lease.check()["free"])
+
     def test_wiring_rereads_the_registry_after_refresh(self):
         """PR #161 review: refresh may fast-forward to a merge that changed the registry's checks."""
         from unittest import mock
