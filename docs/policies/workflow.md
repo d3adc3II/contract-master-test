@@ -107,11 +107,13 @@ and planning the new revision. One active revision per issue is enforced in SQLi
    because an App cannot approve its own PR.
 4. **rework:** send the blocking corrections, with concrete file/behavior/test
    changes, to DeepSeek. A rework verdict always needs a correction. When every
-   criterion and check passed, an advisory-only rework is refused and the coordinator
-   never raises a finding to make it pass. When a criterion or check failed, the
-   coordinator raises an advisory finding to blocking only if its text names that
-   failed criterion or check. When no finding names it, the coordinator does not raise
-   an unrelated one: it reruns the verifier for corrected output, or escalates.
+   criterion and check passed and no finding is a correction, rework is refused and
+   the coordinator never raises a finding to make it pass; an advisory finding whose
+   text contains a word from `BLOCKING_WORDS` (`contract_master/manager.py`) counts
+   as a correction. When a criterion or check failed, the coordinator raises an
+   advisory finding to blocking only if its text names that failed criterion or check.
+   When no finding names it, the coordinator does not raise an unrelated one: it reruns
+   the verifier for corrected output, or escalates.
    Advisory findings never trigger rework on their own; they are recorded and go into
    the final acceptance comment. Two total implementation attempts, including the
    initial attempt. A second unresolved verification escalates to a human. Never reset

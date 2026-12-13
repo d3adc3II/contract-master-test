@@ -358,6 +358,18 @@ class SeverityDocsTests(unittest.TestCase):
         for phrase in ("advisory findings", "never create issues from them"):
             self.assertIn(phrase, skill)
 
+    def test_documents_name_the_blocking_words_exception(self):
+        phases = self.read("docs/operations/coordinator-phases.md")
+        for phrase in ("BLOCKING_WORDS", "contract_master/manager.py"):
+            self.assertIn(phrase, phases)
+        self.assertIn("counts as a correction", phases.lower())
+        self.assertNotIn("A `pass` verdict is allowed with advisory findings only.", phases)
+
+        workflow = self.read("docs/policies/workflow.md")
+        for phrase in ("BLOCKING_WORDS", "contract_master/manager.py"):
+            self.assertIn(phrase, workflow)
+        self.assertIn("counts as a correction", workflow.lower())
+
     def test_governance_corrections_stay_plain_strings_in_the_shared_prompt(self):
         prompt = (ROOT / "docs/operations/verifier-prompt.md").read_text()
         section = prompt.split("Findings and severity:", 1)[1].split("Verdict:", 1)[0]
