@@ -40,12 +40,18 @@ def contract_name(schema):
 
 
 def strict_schema(node):
-    """The contract without value constraints, for Codex's strict structured output."""
+    """The contract without value constraints, for Codex's strict structured output.
+
+    OpenAI strict mode supports `anyOf`, not `oneOf`, so a oneOf branch list is sent as
+    anyOf; the local contract check still enforces exactly-one after Codex returns.
+    """
     strict = {key: value for key, value in node.items() if key in STRICT_KEYWORDS}
     if "properties" in strict:
         strict["properties"] = {key: strict_schema(child) for key, child in strict["properties"].items()}
     if "items" in strict:
         strict["items"] = strict_schema(strict["items"])
+    if "oneOf" in node:
+        strict["anyOf"] = [strict_schema(child) for child in node["oneOf"]]
     return strict
 
 

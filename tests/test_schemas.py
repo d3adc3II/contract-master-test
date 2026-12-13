@@ -61,7 +61,7 @@ class SchemaTests(WorkflowFixture):
     def test_unsupported_schema_rules_are_rejected(self):
         for bad in ({"type": "string", "maxLength": 3}, {"type": "number"}, {"type": "string", "pattern": "[0-9]+"},
                     {"type": "object", "additionalProperties": {"type": "string"}},
-                    {"type": "object", "properties": {"nested": {"oneOf": []}}}):
+                    {"type": "object", "properties": {"nested": {"anyOf": []}}}):
             with self.subTest(schema=bad):
                 with self.assertRaises(ContractError): check_schema(bad)
 

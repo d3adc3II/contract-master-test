@@ -92,10 +92,34 @@ class CodexVerifyTests(unittest.TestCase):
         self.assertEqual(sent["properties"]["author"], {"type": "string", "enum": ["codex"]})
         self.assertIn("minLength", json.dumps(contracts.schema("verification-result")))
 
+    def test_task_corrections_are_projected_as_anyof(self):
+        runner = FakeRunner(TASK_VERDICT)
+        self.run_verify(runner)
+        sent = runner.schema_seen
+        self.assertEqual(sent["properties"]["corrections"]["items"], {"anyOf": [
+            {"type": "string"},
+            {"type": "object",
+             "properties": {"text": {"type": "string"},
+                            "severity": {"type": "string", "enum": ["blocking", "advisory"]}},
+             "required": ["text", "severity"], "additionalProperties": False}]})
+
+        def empty_node(node):
+            if node == {}:
+                return True
+            if isinstance(node, dict):
+                return any(empty_node(child) for child in node.values())
+            if isinstance(node, list):
+                return any(empty_node(child) for child in node)
+            return False
+
+        self.assertFalse(empty_node(sent))
+
     def test_governance_schema_works(self):
-        result = self.run_verify(FakeRunner(GOVERNANCE_VERDICT), schema="governance-verification")
+        runner = FakeRunner(GOVERNANCE_VERDICT)
+        result = self.run_verify(runner, schema="governance-verification")
         self.assertEqual(result["verdict"], "pass")
         self.assertEqual(json.loads(self.output.read_text()), GOVERNANCE_VERDICT)
+        self.assertEqual(runner.schema_seen["properties"]["corrections"]["items"], {"type": "string"})
 
     def test_other_schemas_are_refused_before_codex_runs(self):
         runner = FakeRunner(TASK_VERDICT)

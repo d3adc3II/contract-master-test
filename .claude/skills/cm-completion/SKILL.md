@@ -17,7 +17,8 @@ An Orca `worker_done` settles one attempt; it is not product acceptance (workflo
 1. Read the task or governance record and fix the **accepted head** before any provider
    read. For a task it is the verified output commit; for a governance PR it is the
    recorded `head_sha` (workflow: Phase gates step 5; Governance PRs; v1: completion and
-   governance-completion).
+   governance-completion). List the accepted verification's advisory findings in the
+   final acceptance comment; never create issues from them.
 2. Read the stored provider `merge_receipt`, not the notification. For a task,
    `confirm-merge TASK TOKEN PR_URL` stores it (`codex-merge` runs it); for a
    governance PR, `review-merge` stores it. If there is no receipt, stop and never

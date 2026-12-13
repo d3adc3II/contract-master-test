@@ -102,12 +102,21 @@ exact output commit outside the temp directory; wait up to 20 minutes for CodeRa
 that head, stopping early at its review or a "Review failed" or "Review skipped" notice
 (no review: pass `none` and say why in HANDOFF); fill in
 `docs/operations/verifier-prompt.md` with the manager's check results and CodeRabbit's
-unresolved comments as data; run `antigravity-verify`; submit a `verdict` with
-`verify`. On `deferred` (quota), once the Codex fallback is active (orca.md), run `codex-verify` in the same turn with the same
-checkout and schema and the prompt filled for Codex, and submit its `verdict` the same
-way. If Codex defers too, record HANDOFF and leave the task in verification for the
-next turn: it is not a verdict and spends no attempt. Never run `agy` or Codex
-directly, and never verify yourself.
+unresolved comments as data; run `antigravity-verify` to write the verifier output;
+submit a `verdict` with `verify TASK TOKEN FILE --verifier-output
+<the antigravity-verify output file>`. On `deferred` (quota), once the Codex fallback is active (orca.md), run `codex-verify` in the same turn with the same
+checkout and schema and the prompt filled for Codex, and pass that output file to
+`verify --verifier-output` the same way. If Codex defers too, record HANDOFF and leave
+the task in verification for the next turn: it is not a verdict and spends no attempt.
+Never run `agy` or Codex directly, and never verify yourself.
+
+The recorded findings must match the verifier output by text: do not add, remove or
+reword one. You may raise an advisory finding to blocking when recording the verdict,
+but never lower a blocking finding or a plain-string finding to advisory. A `pass`
+verdict is allowed with advisory findings only. A `rework` verdict always needs at
+least one correction; when the verifier returns rework with only advisory findings,
+raise the relevant one to blocking when recording the verdict, because every failed
+criterion or check needs its own blocking finding.
 
 Feed actionable failures back for at most one rework. Escalate unresolved findings to
 a human. Move checked implementation to In Review. For a failed check or verifier

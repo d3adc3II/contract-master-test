@@ -36,7 +36,7 @@ TYPES = {"object": dict, "array": list, "string": str, "integer": int, "boolean"
 # The JSON Schema subset _validate implements. Anything else in a schema is an
 # error, so a new keyword can never be silently ignored.
 KEYWORDS = {"$schema", "$id", "title", "type", "properties", "required", "additionalProperties", "items",
-            "const", "enum", "minItems", "uniqueItems", "minLength", "pattern", "minimum"}
+            "const", "enum", "minItems", "uniqueItems", "minLength", "pattern", "minimum", "oneOf"}
 
 
 @functools.lru_cache(maxsize=None)
@@ -62,6 +62,12 @@ def check_schema(node, location="schema"):
         check_schema(child, location + "." + key)
     if "items" in node:
         check_schema(node["items"], location + "[]")
+    if "oneOf" in node:
+        variants = node["oneOf"]
+        if not isinstance(variants, list) or not variants:
+            raise ContractError(location + ": oneOf must be a non-empty array")
+        for index, child in enumerate(variants):
+            check_schema(child, location + ".oneOf[" + str(index) + "]")
 
 
 def validate(name, value):
@@ -70,6 +76,16 @@ def validate(name, value):
 
 
 def _validate(schema, value, location):
+    if "oneOf" in schema:
+        matches = 0
+        for child in schema["oneOf"]:
+            try:
+                _validate(child, value, location)
+            except ContractError:
+                continue
+            matches += 1
+        if matches != 1:
+            raise ContractError(location + ": does not match exactly one variant")
     kind = schema.get("type")
     if kind and (not isinstance(value, TYPES[kind]) or (kind == "integer" and isinstance(value, bool))):
         raise ContractError(location + ": invalid type")
