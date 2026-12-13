@@ -153,7 +153,9 @@ check alone, record it with `handoff` and check again next turn; escalate any fa
 After `complete` on a linked follow-up task, pass `--workspace` so the manager reads the
 ancestry itself. If the result has `followup_closure.closed: true`, run
 `close-escalated-pr TASK TOKEN --live` before `release`; if `closed: false`, record the
-reason with `handoff`.
+reason with `handoff`. A brief that lists `pending_closures` means `close-escalated-pr`
+did not finish: run it with the follow-up task's token, and do not `release` the
+follow-up task before it succeeds.
 
 ## Settle external
 

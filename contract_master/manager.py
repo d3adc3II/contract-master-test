@@ -203,6 +203,11 @@ class Manager:
                 else:
                     task["needs_replan"] = True
                     reason = "Material revision: settle current worker, then replan"
+                if not task.get("followup_of"):
+                    # A delayed draft ack can arrive after the follow-up task already exists.
+                    linkage = self._link_followup(db, issue["issue_id"])
+                    if linkage:
+                        task["followup_of"] = linkage
                 Store.save(db, task)
                 return {"queued": False, "task_id": task["id"], "reason": reason or "Existing execution"}
             existing = db.execute("SELECT id FROM tasks WHERE issue=? AND revision=?",
@@ -218,19 +223,20 @@ class Manager:
                     "attempt": 0, "policy": copy.deepcopy(repo), "policy_digest": digest(repo), "context": None,
                     "output_commit": None, "verification": None, "needs_replan": False, "blocked": None,
                     "workspace": None, "branch": None}
-            followup = self._delivered_followup(db, issue["issue_id"])
-            if followup:
-                db.execute("UPDATE followups SET followup_issue=? WHERE issue=?",
-                           (issue["issue_id"], followup["issue"]))
-                task["followup_of"] = {"task": followup["task"], "issue": followup["issue"]}
+            linkage = self._link_followup(db, issue["issue_id"])
+            if linkage:
+                task["followup_of"] = linkage
             db.execute("INSERT INTO tasks VALUES(?,?,?,?,?)",
                        (task_id, issue["issue_id"], revision, 1, json.dumps(task)))
             queue_comment(db, task_id + ":triage", issue["identifier"], "TRIAGE: eligible; Claude planning. " + task_id)
             return {"queued": True, "task_id": task_id}
 
     @staticmethod
-    def _delivered_followup(db, issue_id):
-        """The unlinked follow-up whose delivered draft_issue receipt names this new issue, if any."""
+    def _link_followup(db, issue_id):
+        """The link for this issue: its recorded association, else a matching delivered draft receipt."""
+        found = db.execute("SELECT issue, task FROM followups WHERE followup_issue=?", (issue_id,)).fetchone()
+        if found:
+            return {"task": found["task"], "issue": found["issue"]}
         rows = db.execute("SELECT f.issue, f.task, o.receipt FROM followups f"
                           " JOIN outbox o ON o.key=f.draft_key"
                           " WHERE f.followup_issue IS NULL AND o.status='delivered' ORDER BY f.rowid")
@@ -240,7 +246,8 @@ class Manager:
             except (TypeError, ValueError):
                 continue  # Not an ack we can read: it matches nothing.
             if isinstance(receipt, dict) and receipt.get("issue_id") == issue_id:
-                return row
+                db.execute("UPDATE followups SET followup_issue=? WHERE issue=?", (issue_id, row["issue"]))
+                return {"task": row["task"], "issue": row["issue"]}
         return None
 
     @staticmethod
@@ -651,6 +658,8 @@ class Manager:
         escalated = Store.task(db, task["followup_of"]["task"])
         if escalated["phase"] != "escalated":
             return self._closure_refused("Escalated task is no longer escalated")
+        if task["issue"]["repo_id"] != escalated["issue"]["repo_id"]:
+            return self._closure_refused("Follow-up repository differs from the escalated repository")
         if task["issue"]["base_commit"] != escalated["output_commit"]:
             return self._closure_refused("Follow-up base is not the escalated output commit")
         if ancestry is None:
@@ -751,6 +760,8 @@ class Manager:
             record, pull_request = escalated.get("followup_completion"), escalated.get("pull_request")
             if not record or not pull_request:
                 raise ContractError("Escalated task has no follow-up completion or pull request")
+            if task["issue"]["repo_id"] != escalated["issue"]["repo_id"]:
+                raise ContractError("Follow-up repository differs from the escalated repository")
             number, escalated_id = pull_request["number"], escalated["id"]
         if record.get("pr_closed") is True:
             return {"closed": True, "already": True}

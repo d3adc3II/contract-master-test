@@ -336,7 +336,14 @@ def github_writes(manager, registry, args):
     """Dry run by default: report intended calls and blockers without touching GitHub or the task."""
     from . import github_app
     task = manager.task(args.task)
-    repo = registry["repositories"][task["issue"]["repo_id"]]
+    if args.command == "close-escalated-pr":
+        # The App that opened the escalated PR acts on the escalated repository, not the follow-up's.
+        if not task.get("followup_of"):
+            raise ContractError("Task is not a linked follow-up")
+        escalated = manager.task(task["followup_of"]["task"])
+        repo = registry["repositories"][escalated["issue"]["repo_id"]]
+    else:
+        repo = registry["repositories"][task["issue"]["repo_id"]]
     role = "pr" if args.command in ("open-pr", "close-escalated-pr") else "merge"
     if not args.live:
         if args.command == "close-escalated-pr":

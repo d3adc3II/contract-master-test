@@ -22,6 +22,7 @@ def idle_reason(brief, reconcile, refresh_error, gaps, scan, reviews, outbox):
     rules = (
         ("brief incomplete", brief.get("complete") is not True),
         ("active tasks", bool(brief.get("tasks"))),
+        ("pending PR closures", bool(brief.get("pending_closures"))),
         ("open reviews", bool(work(brief.get("reviews")))),
         ("spool files", brief.get("spool") != []),
         ("local handoffs", bool(brief.get("local_handoffs"))),
