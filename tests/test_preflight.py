@@ -177,5 +177,68 @@ class PreflightTests(unittest.TestCase):
         self.assertEqual(preflight.IDLE_EXIT, 3)
 
 
+class PreflightCliTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.database = str(Path(self.temp.name) / "state.sqlite3")
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def test_cli_registers_preflight(self):
+        from contract_master import __main__ as cli
+        self.assertIn("preflight", cli.COMMANDS)
+        self.assertNotIn("preflight", cli.LEASE_COMMANDS)
+        self.assertTrue(cli.parser().parse_args(["preflight", "--hold"]).hold)
+        self.assertFalse(cli.parser().parse_args(["preflight"]).hold)
+
+    def main_exit(self, result):
+        import contextlib
+        import io
+        from unittest import mock
+        from contract_master import __main__ as cli
+        out = io.StringIO()
+        with mock.patch.object(cli, "run", return_value=result), \
+                mock.patch("sys.argv", ["contract_master", "preflight"]), contextlib.redirect_stdout(out):
+            try:
+                cli.main()
+            except SystemExit as exc:
+                return exc.code, json.loads(out.getvalue())
+        return None, json.loads(out.getvalue())
+
+    def test_main_exits_3_only_when_idle(self):
+        code, printed = self.main_exit({"idle": True, "reason": None})
+        self.assertEqual(code, preflight.IDLE_EXIT)
+        self.assertEqual(printed, {"ok": True, "result": {"idle": True, "reason": None}})
+        code, _ = self.main_exit({"idle": False, "reason": "queued"})
+        self.assertIsNone(code)
+
+    def test_wiring_reaches_no_write_path(self):
+        from unittest import mock
+        from contract_master import __main__ as cli
+
+        class Intake:
+            def __init__(self, manager, orca, workspace):
+                self.lease = manager.lease
+
+            def reconcile(self):
+                return []
+
+        def refuse(*args, **kwargs):
+            raise AssertionError("write path reached")
+
+        args = cli.parser().parse_args(["--database", self.database, "preflight", "--hold"])
+        with mock.patch.object(cli, "Orca"), mock.patch.object(cli, "Intake", Intake), \
+                mock.patch.object(cli.brief, "turn_brief", return_value=idle_brief()), \
+                mock.patch.object(cli, "review_refresh", return_value={"refreshed": False}), \
+                mock.patch.object(cli, "review_gap", return_value={"gaps": []}), \
+                mock.patch.object(cli, "review_scan", return_value={"records": []}), \
+                mock.patch.object(cli.Outbox, "flush_all", refuse), mock.patch.object(cli.Outbox, "flush_one", refuse), \
+                mock.patch.object(cli, "github_writes", refuse), mock.patch.object(cli, "review_merge", refuse):
+            result = cli.run(args)
+        self.assertEqual((result["idle"], result["reason"], result["lease"]), (True, None, None))
+        self.assertTrue(TurnLease(Store(self.database)).check()["free"])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -6,7 +6,7 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
-from . import brief, context, evidence, github, github_app, governance, turns
+from . import brief, context, evidence, github, github_app, governance, preflight, turns
 from .adapters import Intake, LinearTransport, Orca, latest_handoff, validate_issue
 from .contracts import ContractError, ROOT
 from .manager import Manager
@@ -56,6 +56,7 @@ COMMANDS = {
     "turn-end": ("lease",),
     "turn-check": (),
     "turn-brief": (),
+    "preflight": (),
     "review-refresh": (),
     "review-scan": (),
     "review-gap": (),
@@ -107,6 +108,8 @@ def parser():
             command.add_argument("--minutes", type=int, default=turns.DEFAULT_MINUTES)
         if name == "bundle":
             command.add_argument("--destination", default=str(ROOT / ".state/context"))
+        if name == "preflight":
+            command.add_argument("--hold", action="store_true")
         if name in ("reconcile", "review-list"):
             command.add_argument("--summary", action="store_true")
         if name == "tasks":
@@ -130,6 +133,9 @@ def run(args):
         return codex_verify.run(args.checkout, args.prompt, args.schema, args.output)
     if command == "turn-brief":
         return brief.turn_brief(Store(args.database), registry, Orca())
+    if command == "preflight":
+        store = Store(args.database)
+        return preflight.run(turns.TurnLease(store), preflight_steps(store, registry, args), args.hold)
     if command.startswith("turn-"):
         lease = turns.TurnLease(Store(args.database))
         if command == "turn-start":
@@ -259,11 +265,34 @@ def summarize_reviews(records):
     return {"rows": rows, "closed": closed}
 
 
+def preflight_steps(store, registry, args):
+    """The turn's opening steps for `preflight`, each run with the lease preflight holds."""
+    def leased(lease):
+        return argparse.Namespace(**{**vars(args), "lease": lease})
+
+    def outbox():
+        with store.transaction(write=False) as db:
+            return brief.outbox_rows(db)
+
+    def reconcile(lease):
+        manager = Manager(args.database, registry, lease=lease)
+        return summarize_reconcile(Intake(manager, Orca(), registry["linear_workspace"]).reconcile())
+
+    return argparse.Namespace(
+        brief=lambda: brief.turn_brief(store, registry, Orca()),
+        reconcile=reconcile,
+        refresh=lambda lease: review_refresh(store, registry, leased(lease)),
+        gap=lambda lease: review_gap(store, registry, leased(lease)),
+        scan=lambda lease: review_scan(store, registry, leased(lease)),
+        reviews=lambda: summarize_reviews(governance.Governance(store, registry).list()),
+        outbox=outbox)
+
+
 def syntax_sheet():
     """Markdown command sheet for the coordinator prompt, generated from COMMANDS and LEASE_COMMANDS."""
     options = {"reconcile": " [--summary]", "review-list": " [--summary]", "tasks": " [--issue ISSUE]",
                "complete": " [--workspace DIR]", "review-confirm": " [--workspace DIR]",
-               "turn-start": " [--minutes N]", "turn-renew": " [--minutes N]", "bundle": " [--destination DIR]"}
+               "turn-start": " [--minutes N]", "preflight": " [--hold]", "turn-renew": " [--minutes N]", "bundle": " [--destination DIR]"}
     lines = []
     for name, positionals in COMMANDS.items():
         words = [name, *(argument.upper() for argument in positionals)]
@@ -434,8 +463,11 @@ def review_commands(store, registry, args):
 
 
 def main():
-    result = run(parser().parse_args())
+    args = parser().parse_args()
+    result = run(args)
     print(json.dumps({"ok": True, "result": result}, indent=2))
+    if args.command == "preflight" and result.get("idle") is True:
+        sys.exit(preflight.IDLE_EXIT)
 
 
 if __name__ == "__main__":
