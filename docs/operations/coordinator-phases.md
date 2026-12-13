@@ -128,6 +128,13 @@ a human. Move checked implementation to In Review. For a failed check or verifie
 finding, use `superpowers:systematic-debugging` to find the cause before writing rework
 corrections.
 
+On an escalation, use `superpowers:systematic-debugging` to find the root cause, then
+write a `followup-draft` and run `draft-followup TASK TOKEN --file FILE` **before
+`release`** (it needs the task's ownership token). The manager refuses a task that is
+not escalated, has no recorded pull request, already has a follow-up or is itself a
+follow-up, a scope outside the escalated scope, and corrections that do not map to the
+draft's criteria; on a refusal, record HANDOFF as today. Until the outbox can send `draft_issue` (D3S-228), do not run `draft-followup`: an unsent kind would stop the ordered outbox; record HANDOFF as today.
+
 ## Merge and completion
 
 After a passing Antigravity verdict, run `codex-merge`; it checks, approves and merges

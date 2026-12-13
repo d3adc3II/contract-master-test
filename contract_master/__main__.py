@@ -38,6 +38,7 @@ COMMANDS = {
     "implementation": REPORT,
     "verify": REPORT,
     "complete": REPORT,
+    "draft-followup": ("task", "token"),
     "handoff": REPORT,
     "orca-receipt": REPORT,
     "prepare-dispatch": ("task", "token", "runner"),
@@ -75,6 +76,7 @@ REPORT_METHODS = {
     "implementation": "implementation",
     "verify": "verify",
     "complete": "complete",
+    "draft-followup": "draft_followup",
     "handoff": "handoff",
     "orca-receipt": "record_orca_receipt",
 }
@@ -104,6 +106,8 @@ def parser():
             command.add_argument("--live", action="store_true")
         if name in LEASE_COMMANDS:
             command.add_argument("--lease", required=True)
+        if name == "draft-followup":
+            command.add_argument("--file", required=True)
         if name in ("turn-start", "turn-renew"):
             command.add_argument("--minutes", type=int, default=turns.DEFAULT_MINUTES)
         if name == "bundle":
@@ -308,6 +312,8 @@ def syntax_sheet():
         words = [name, *(argument.upper() for argument in positionals)]
         if name in ("prepare-dispatch", "open-pr", "codex-merge", "review-merge"):
             words.append("[--live]")
+        if name == "draft-followup":
+            words.append("--file FILE")
         if name in LEASE_COMMANDS:
             words.append("--lease LEASE")
         lines.append("- `" + " ".join(words) + options.get(name, "") + "`")

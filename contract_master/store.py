@@ -31,6 +31,9 @@ class Store:
                     expires REAL NOT NULL);
                 CREATE TABLE IF NOT EXISTS pr_reviews(key TEXT PRIMARY KEY, data TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS scan_state(repo TEXT PRIMARY KEY, data TEXT NOT NULL);
+                CREATE TABLE IF NOT EXISTS followups(issue TEXT PRIMARY KEY, task TEXT UNIQUE NOT NULL,
+                    repo_id TEXT NOT NULL, base_commit TEXT NOT NULL, draft_key TEXT UNIQUE NOT NULL,
+                    followup_issue TEXT);
             ''')
 
         self.path.chmod(0o600)

@@ -10,7 +10,7 @@ except ImportError:  # optional; CI installs it
     jsonschema = None
 
 NAMES = ("issue", "task", "plan", "implementation-result", "verification-result", "completion", "handoff",
-         "runner", "governance-verification", "governance-completion")
+         "runner", "governance-verification", "governance-completion", "followup-draft")
 
 
 class SchemaTests(WorkflowFixture):
@@ -29,11 +29,19 @@ class SchemaTests(WorkflowFixture):
             "correspondence_evidence": "Merged tree matches the reviewed head",
             "acceptance_evidence": ["Acceptance reconfirmed on the merged commit"],
             "checks": [{"id": "unit", "commit": C, "passed": True, "evidence": "suite passed"}]}
+        followup_draft = {
+            "version": "1.0", "task_id": "task-1", "title": "Reject empty tokens",
+            "description": "Fix the empty-token rejection on the escalated output commit.",
+            "goal": "Reject empty tokens", "acceptance_criteria": ["Reject empty tokens"],
+            "allowed_scope": ["src/parser.py"], "root_cause": "The lexer skipped empty tokens.",
+            "corrections": [{"correction": "Add the empty-token rejection",
+                             "criterion": "Reject empty tokens"}]}
         return {"issue": self.issue, "task": envelope, "plan": self.plan, "implementation-result": self.result,
                 "verification-result": self.verification(), "completion": self.completion(),
                 "handoff": self.handoff(), "runner": self.runner,
                 "governance-verification": governance_verification,
-                "governance-completion": governance_completion}
+                "governance-completion": governance_completion,
+                "followup-draft": followup_draft}
 
     @staticmethod
     def broken(name, payload):

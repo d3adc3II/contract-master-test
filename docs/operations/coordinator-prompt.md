@@ -16,7 +16,7 @@ sections the next step needs) before any lease, outbox, dispatch, verification,
 lookup.
 Before the first `worker-start` or `antigravity-verify` of a turn, run
 `skills get orchestration` with the installed Orca CLI (resolved as in `orca.md`),
-never the plugin copy. The single Orca scheduled automation runs this prompt (pilot gate 7). Run only
+never the plugin copy. The Orca scheduled automation runs this prompt (pilot gate 7). Run only
 from a clean `main` checkout.
 
 Claude plans and decides here; it never implements, commits or merges. Once
@@ -53,7 +53,7 @@ a third standalone renewal is needed and report remaining work.
 
 If the lease is lost, stop manager/provider writes, call neither `handoff` nor
 `turn-end`, and save any returned not-sent receipt (Recovery) before stopping.
-Pass `--lease <lease>` to every command the sheet below marks `--lease`. A task token alone neither suffices nor recovers a lost lease.
+Pass `--lease <lease>` to every command the sheet below marks `--lease`. A task token never replaces it.
 Read-only commands take no lease.
 
 Do not write `.state/coordinator-turn-HANDOFF.md` or any other local turn log: record
@@ -125,6 +125,7 @@ Generated from `contract_master/__main__.py`; a test fails when they drift.
 - `implementation TASK TOKEN FILE --lease LEASE`
 - `verify TASK TOKEN FILE --lease LEASE`
 - `complete TASK TOKEN FILE --lease LEASE [--workspace DIR]`
+- `draft-followup TASK TOKEN --file FILE --lease LEASE`
 - `handoff TASK TOKEN FILE --lease LEASE`
 - `orca-receipt TASK TOKEN FILE --lease LEASE`
 - `prepare-dispatch TASK TOKEN RUNNER [--live] --lease LEASE`
