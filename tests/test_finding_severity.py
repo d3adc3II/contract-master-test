@@ -358,6 +358,29 @@ class SeverityDocsTests(unittest.TestCase):
         for phrase in ("advisory findings", "never create issues from them"):
             self.assertIn(phrase, skill)
 
+    def test_documents_name_the_blocking_words_exception(self):
+        phases = self.read("docs/operations/coordinator-phases.md")
+        for sentence in (
+                "An advisory finding whose text contains a word from `BLOCKING_WORDS` "
+                "(`contract_master/manager.py`) counts as a correction, whatever its tag.",
+                "A `pass` verdict is allowed only when no finding is a correction",
+                "When every criterion and check passed and no finding is a correction, "
+                "rework is refused"):
+            self.assertIn(sentence, phases)
+        self.assertNotIn("A `pass` verdict is allowed with advisory findings only.", phases)
+
+        workflow = self.read("docs/policies/workflow.md")
+        for sentence in (
+                "a string or a `blocking` finding is a correction, and so is an `advisory` "
+                "finding whose text contains a word from `BLOCKING_WORDS` "
+                "(`contract_master/manager.py`); any other `advisory` finding is not, and "
+                "only corrections cause rework.",
+                "When every criterion and check passed and no finding is a correction, "
+                "rework is refused",
+                "Advisory findings that are not corrections never trigger rework on their own"):
+            self.assertIn(sentence, workflow)
+        self.assertNotIn("is a correction, an `advisory` finding is not", workflow)
+
     def test_governance_corrections_stay_plain_strings_in_the_shared_prompt(self):
         prompt = (ROOT / "docs/operations/verifier-prompt.md").read_text()
         section = prompt.split("Findings and severity:", 1)[1].split("Verdict:", 1)[0]
