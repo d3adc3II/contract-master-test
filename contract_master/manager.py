@@ -503,7 +503,8 @@ class Manager:
         pull = app.pull(pull["number"])
         if pull["head"]["sha"] != commit:
             raise ContractError("PR head differs from output commit")
-        record = {"number": pull["number"], "url": pull["html_url"], "opened_by": pull["user"]["login"]}
+        record = {"number": pull["number"], "url": pull["html_url"], "opened_by": pull["user"]["login"],
+                  "commit": commit}
         with self.store.transaction() as db:
             current = self._owned(db, task_id, token, "open_pr")
             if current["output_commit"] != commit:
@@ -614,6 +615,67 @@ class Manager:
             identifier = task["issue"]["identifier"]
             queue_comment(db, task_id + ":completion", identifier, "COMPLETION\n" + json.dumps(completion, indent=2))
             queue_status(db, task_id + ":done", identifier, "Done")
+
+    def draft_followup(self, task_id, token, draft):
+        """Enqueue exactly one narrowed follow-up draft for an escalated task; send nothing."""
+        from . import followup_draft
+        validate("followup-draft", draft)
+        with self.store.transaction() as db:
+            task = Store.task(db, task_id)
+            if task["phase"] != "escalated":
+                raise ContractError("Only an escalated task can get a follow-up draft (phase: "
+                                    + task["phase"] + ")")
+            task = self._owned(db, task_id, token, "draft_followup")
+            if draft["task_id"] != task_id:
+                raise ContractError("Draft names another task")
+            if not task.get("pull_request") or task["pull_request"].get("commit") != task["output_commit"]:
+                raise ContractError("Escalated output commit is not published on its pull request; "
+                                    "run open-pr for it first")
+            issue = task["issue"]
+            if db.execute("SELECT 1 FROM followups WHERE issue=?", (issue["issue_id"],)).fetchone():
+                raise ContractError("Escalated issue already has a follow-up")
+            if db.execute("SELECT 1 FROM followups WHERE followup_issue=? OR (repo_id=? AND base_commit=?)",
+                          (issue["issue_id"], issue["repo_id"], issue["base_commit"])).fetchone():
+                raise ContractError("A follow-up issue cannot get its own follow-up")
+            for path in draft["allowed_scope"]:
+                safe_path(path)
+                if not within(path, issue["allowed_scope"]):
+                    raise ContractError("Follow-up scope must stay inside the escalated task's scope: "
+                                        + path)
+            open_corrections = followup_draft.open_corrections(task)
+            mapped = [item["correction"] for item in draft["corrections"]]
+            if sorted(mapped) != sorted(open_corrections):
+                raise ContractError("Draft corrections must map each open correction exactly once")
+            for item in draft["corrections"]:
+                if (item["criterion"] not in draft["acceptance_criteria"]
+                        or item["criterion"].startswith(followup_draft.CARRY_OVER)):
+                    raise ContractError("Correction maps to no draft acceptance criterion: "
+                                        + item["correction"])
+            built = followup_draft.build(task, draft)
+            snapshot = dict(built["block"], issue_id="followup-draft", identifier=issue["identifier"],
+                            project_id=issue["project_id"], kind="executable", dependencies=[],
+                            status="open", repo_labels=issue.get("repo_labels", []),
+                            updated_at=issue["updated_at"])
+            try:
+                validate("issue", snapshot)
+                if not validate_registered_issue(self.registry, snapshot):
+                    raise ContractError("Follow-up repository/project is not registered")
+                matches = re.findall(r"```contract-master\s*\n(.*?)\n```", built["body"], re.S)
+                if len(matches) != 1 or json.loads(matches[0]) != built["block"]:
+                    raise ContractError("Built follow-up block does not parse")
+            except ValueError as exc:
+                # ContractError is a ValueError; a malformed embedded block is caught too.
+                raise ContractError("Built follow-up block is invalid: " + str(exc)) from None
+            draft_key = task_id + ":followup:draft"
+            Store.enqueue(db, draft_key, issue["identifier"], built["payload"])
+            queue_comment(db, task_id + ":followup:comment", issue["identifier"], built["comment"])
+            db.execute("INSERT INTO followups(issue,task,repo_id,base_commit,draft_key,followup_issue)"
+                       " VALUES(?,?,?,?,?,NULL)",
+                       (issue["issue_id"], task_id, issue["repo_id"], task["output_commit"], draft_key))
+            task["followup_draft"] = {"draft": draft, "block": built["block"]}
+            Store.save(db, task)
+            return {"task_id": task_id, "draft_key": draft_key, "block": built["block"],
+                    "labels": built["payload"]["labels"]}
 
     def release(self, task_id, token, settlement_evidence):
         if not settlement_evidence:

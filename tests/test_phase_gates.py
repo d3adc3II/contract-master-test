@@ -23,6 +23,7 @@ ALLOWED = {
     "codex_merge": {"awaiting_review"},
     "confirm_merge": {"awaiting_review"},
     "complete": {"awaiting_review"},
+    "draft_followup": {"escalated"},
     "release": {"done", "escalated"},
     "supersede": {"planning", "ready", "implementing", "verifying", "rework", "awaiting_review"},
     # Not implementing: a DeepSeek worker may still run there.
@@ -30,7 +31,7 @@ ALLOWED = {
     "handoff": set(PHASES),
     "record_orca_receipt": set(PHASES),
 }
-DENIAL = {"claim": "Task is settled"}
+DENIAL = {"claim": "Task is settled", "draft_followup": "Only an escalated task"}
 
 
 class MergedProvider:
@@ -56,6 +57,10 @@ class PhaseGateTests(WorkflowFixture):
             "codex_merge": lambda: m.codex_merge(tid, tok, FakeApp(), FakeReader(FakeApp())),
             "confirm_merge": lambda: m.confirm_merge(tid, tok, MergedProvider(), url),
             "complete": lambda: m.complete(tid, tok, self.completion()),
+            "draft_followup": lambda: m.draft_followup(tid, tok, {
+                "version": "1.0", "task_id": tid, "title": "Fix it", "description": "Fix it.",
+                "goal": "Fix it", "acceptance_criteria": ["Fixed"], "allowed_scope": ["src/x.py"],
+                "root_cause": "Cause", "corrections": [{"correction": "Fix it", "criterion": "Fixed"}]}),
             "release": lambda: m.release(tid, tok, "Orca settlement accepted"),
             "supersede": lambda: m.supersede(tid, tok, "Orca settlement accepted"),
             "settle_external": lambda: m.settle_external(tid, tok, {
