@@ -103,9 +103,10 @@ and planning the new revision. One active revision per issue is enforced in SQLi
    as the PR-opening App (`d3hl-orca`) with `Related to <issue>`; never as the Codex App,
    because an App cannot approve its own PR.
 4. **rework:** send the blocking corrections, with concrete file/behavior/test
-   changes, to DeepSeek. A rework verdict always needs a correction; when the verifier
-   returns rework with only advisory findings, the coordinator raises the relevant one
-   to blocking when recording the verdict. Advisory findings never trigger rework on
+   changes, to DeepSeek. A rework verdict always needs a correction; the coordinator
+   raises an advisory finding to blocking only if its text names that failed criterion
+   or check. It never raises one when everything passed; otherwise it reruns the
+   verifier or escalates. Advisory findings never trigger rework on
    their own; they are recorded and go into the final acceptance comment. Two total
    implementation attempts, including the initial attempt. A second unresolved
    verification escalates to a human. Never reset the counter by creating a new

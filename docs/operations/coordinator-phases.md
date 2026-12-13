@@ -114,9 +114,11 @@ The recorded findings must match the verifier output by text: do not add, remove
 reword one. You may raise an advisory finding to blocking when recording the verdict,
 but never lower a blocking finding or a plain-string finding to advisory. A `pass`
 verdict is allowed with advisory findings only. A `rework` verdict always needs at
-least one correction; when the verifier returns rework with only advisory findings,
-raise the relevant one to blocking when recording the verdict, because every failed
-criterion or check needs its own blocking finding.
+least one correction. When every criterion and check passed, an advisory-only rework
+is refused: do not raise a finding to make it pass. When a criterion or check failed,
+raise an advisory finding to blocking only if its text names that failed criterion or
+check. When no finding names a failed criterion or check, do not raise an unrelated
+one: run the verifier again for corrected output, or escalate.
 
 Feed actionable failures back for at most one rework. Escalate unresolved findings to
 a human. Move checked implementation to In Review. For a failed check or verifier

@@ -340,9 +340,15 @@ class SeverityDocsTests(unittest.TestCase):
             self.assertIn(phrase, workflow)
 
         phases = self.read("docs/operations/coordinator-phases.md")
-        for phrase in ("--verifier-output", "raise an advisory finding to blocking",
-                       "raise the relevant one to blocking"):
+        for phrase in ("--verifier-output", "raise an advisory finding to blocking"):
             self.assertIn(phrase, phases)
+        phases_lower = phases.lower()
+        for phrase in ("do not raise a finding to make it pass",
+                       "only if its text names that failed criterion or check",
+                       "do not raise an unrelated one",
+                       "run the verifier again", "escalate"):
+            self.assertIn(phrase, phases_lower)
+        self.assertIn("only if its text names that failed criterion or check", workflow)
 
         skill = self.read(".claude/skills/cm-completion/SKILL.md")
         for phrase in ("advisory findings", "never create issues from them"):
