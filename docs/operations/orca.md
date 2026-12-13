@@ -76,6 +76,17 @@ or renew; a turn that finds its lease lost stops manager/provider
 writes. It may only preserve an already-returned not-sent receipt in the temporary
 spool described below before stopping; it cannot record a manager HANDOFF.
 
+After `turn-check`, the precheck runs `python3 -m contract_master preflight`
+([plan](../plans/preflight-idle-skip.md)). It takes the lease, runs the brief,
+`reconcile --summary` and the governance refresh, gap and scan steps without Claude,
+and ends the lease. `preflight` exits 3 only when nothing is open, queued, retried or
+pending in the outbox (an `ineligible` governance record, such as an `owner-merge`
+PR, is not work); the precheck then skips the tick, and because a skip is not
+`completed` the next tick checks again. Any other exit, including a crash, starts the
+turn. Reconcile alone takes 7 to 8 minutes, so the precheck timeout is 900 s. A turn,
+scheduled or manual ("Run now" skips the precheck), starts with `preflight --hold`
+and stops at once when it is idle.
+
 Scheduled runs inherit no 1Password session. `open-pr`, `codex-merge` and
 `review-merge --live` read the
 service account token from the owner-only file `~/.config/op/contract-master-sa-token`

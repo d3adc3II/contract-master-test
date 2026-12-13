@@ -322,7 +322,7 @@ class CoordinatorTokenPhase2Tests(unittest.TestCase):
 
     def test_prompt_starts_the_turn_with_the_brief(self):
         flat = " ".join(read("docs/operations/coordinator-prompt.md").split())
-        self.assertIn("run `turn-brief` before any other read", flat)
+        self.assertIn("`turn-brief`", flat)
         self.assertIn("If the brief says `\"complete\": false`", flat)
         self.assertIn("never as verified absence", flat)
 
@@ -422,6 +422,36 @@ class WorkerModelTests(unittest.TestCase):
         self.assertNotIn("#openrouter-key", read("docs/knowledge/opencode-provider-keys.md"))
         self.assertIn("## alma-worker OpenCode Go probe (2026-12-08)",
                       read("docs/operations/runner-verification.md"))
+
+
+
+class PreflightIdleSkipDocsTests(unittest.TestCase):
+    """docs/plans/preflight-idle-skip.md (D5, option C)."""
+
+    def test_prompt_starts_with_preflight(self):
+        core = flat(read(CORE))
+        self.assertIn("run `doctor`, then `preflight --hold` in the background before any other read", core)
+        self.assertLess(core.index("`preflight --hold`"), core.index("docs/policies/context-and-security.md"))
+        self.assertIn("Idle: nothing for the coordinator; use a chat session for anything else.", core)
+        self.assertIn("A preflight or turn holds the lease; run again in about 10 minutes.", core)
+        self.assertIn("If `preflight` fails, run the turn without it", core)
+        self.assertIn("do not rerun `turn-start`, `turn-brief`, `reconcile` or the review commands", core)
+        self.assertIn("its `gaps` and `scan` name any repository behind and any PR to retry", core)
+
+    def test_agents_md_lets_preflight_run_before_the_reading(self):
+        """PR #161 review (owner chose A): AGENTS.md and the prompt must agree on the order."""
+        agents = flat(read("AGENTS.md"))
+        self.assertIn("A coordinator turn starts with `preflight --hold` before these reads", agents)
+        self.assertIn("never flushes, merges, opens a PR or goes `--live`", agents)
+        self.assertIn("an idle turn stops there", agents)
+
+    def test_precheck_runs_preflight(self):
+        config = json.loads(read("config/orca-automation.json"))
+        self.assertTrue(config["precheck"].endswith("python3 -m contract_master preflight >/dev/null; test $? -ne 3; }"))
+        self.assertEqual(config["precheck_timeout_seconds"], 900)
+        orca = flat(read("docs/operations/orca.md"))
+        self.assertIn("`preflight` exits 3", orca)
+        self.assertIn("900 s", orca)
 
 
 if __name__ == "__main__":

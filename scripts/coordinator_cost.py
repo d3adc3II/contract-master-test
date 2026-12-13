@@ -128,7 +128,8 @@ def sessions(directory, limit):
     rows, claimed, paths = [], set(), []
     for path in Path(directory).glob("*.jsonl"):
         with open(path, encoding="utf-8") as stream:
-            mentioned = "turn-start" in stream.read()
+            text = stream.read()
+            mentioned = "turn-start" in text or "contract_master preflight" in text
         if mentioned and ran_turn_start(path):
             paths.append(path)
     for path in sorted(paths, key=lambda path: (span(path), path.name)):
