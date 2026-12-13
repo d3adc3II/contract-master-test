@@ -106,13 +106,16 @@ and planning the new revision. One active revision per issue is enforced in SQLi
    as the PR-opening App (`d3hl-orca`) with `Related to <issue>`; never as the Codex App,
    because an App cannot approve its own PR.
 4. **rework:** send the blocking corrections, with concrete file/behavior/test
-   changes, to DeepSeek. A rework verdict always needs a correction; when the verifier
-   returns rework with only advisory findings, the coordinator raises the relevant one
-   to blocking when recording the verdict. Advisory findings never trigger rework on
-   their own; they are recorded and go into the final acceptance comment. Two total
-   implementation attempts, including the initial attempt. A second unresolved
-   verification escalates to a human. Never reset the counter by creating a new
-   task for the same revision.
+   changes, to DeepSeek. A rework verdict always needs a correction. When every
+   criterion and check passed, an advisory-only rework is refused and the coordinator
+   never raises a finding to make it pass. When a criterion or check failed, the
+   coordinator raises an advisory finding to blocking only if its text names that
+   failed criterion or check. When no finding names it, the coordinator does not raise
+   an unrelated one: it reruns the verifier for corrected output, or escalates.
+   Advisory findings never trigger rework on their own; they are recorded and go into
+   the final acceptance comment. Two total implementation attempts, including the
+   initial attempt. A second unresolved verification escalates to a human. Never reset
+   the counter by creating a new task for the same revision.
 5. **awaiting_review:** Antigravity verification passed. `codex-merge` acts as the
    registered Codex App identity (`merge_identity`): it posts the `codex-verification`
    check, approves the exact verified head and merges with that `sha`, then runs the
