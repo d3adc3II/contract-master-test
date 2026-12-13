@@ -180,6 +180,10 @@ def awaiting_approval(issue):
     return APPROVAL_LABEL in _label_names(issue)
 
 
+# Advice only: an issue over this many acceptance criteria gets a split warning, never a refusal.
+ACCEPTANCE_CRITERIA_LIMIT = 6
+
+
 def validate_issue(registry, full):
     """Validate a full Linear issue read-only against registry policy before approval."""
     issue = full["issue"]
@@ -188,13 +192,19 @@ def validate_issue(registry, full):
         if _block_matches(issue):
             raise ContractError("Tracking parent must not carry a contract-master block")
         return {"valid": True, "identifier": issue["identifier"], "kind": "tracking",
-                "awaiting_approval": held, "status": provider_status(issue["state"]["type"])}
+                "awaiting_approval": held, "status": provider_status(issue["state"]["type"]),
+                "warnings": []}
     snapshot = normalize(full)
     if not validate_registered_issue(registry, snapshot):
         raise ContractError("Unregistered project/repository")
+    count = len(snapshot["acceptance_criteria"])
+    warnings = []
+    if count > ACCEPTANCE_CRITERIA_LIMIT:
+        warnings.append("More than " + str(ACCEPTANCE_CRITERIA_LIMIT) + " acceptance criteria ("
+                        + str(count) + "); consider splitting")
     return {"valid": True, "identifier": snapshot["identifier"], "repo_id": snapshot["repo_id"],
             "kind": snapshot["kind"], "awaiting_approval": held, "status": snapshot["status"],
-            "dependencies": snapshot["dependencies"]}
+            "dependencies": snapshot["dependencies"], "warnings": warnings}
 
 
 class Intake:

@@ -458,6 +458,15 @@ if __name__ == "__main__":
     unittest.main()
 
 
+class SizeWarningDocsTests(unittest.TestCase):
+    def test_claude_written_issues_propose_a_split_over_six_criteria(self):
+        section = flat(read("docs/policies/workflow.md")).split("### Claude-written issues")[1]
+        section = section.split("Task revision hashes")[0]
+        for term in ("more than 6 acceptance criteria", "`validate-issue` warns", "proposes a split",
+                     "never blocks intake"):
+            self.assertIn(term, section, term)
+
+
 class MilestoneDocsTests(unittest.TestCase):
     def flat(self, path):
         return " ".join(read(path).split())

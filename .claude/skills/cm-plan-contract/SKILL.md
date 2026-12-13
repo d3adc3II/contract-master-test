@@ -180,6 +180,9 @@ When the answer comes:
   revision"; `manager.py` `intake`, `supersede`).
 - In a chat session, if Claude edits the issue description it adds `needs-approval`
   back; only the person removes it (workflow: "Claude-written issues").
+- In a chat session, run `validate-issue` before giving the person the link. If it warns
+  about more than 6 acceptance criteria, propose a split to the person first; the warning
+  never blocks intake.
 
 ### Superseding a task that never dispatched
 

@@ -105,6 +105,11 @@ class PlanContractSkillTests(unittest.TestCase):
         ):
             self.assertIn(term, self.flat, term)
 
+    def test_skill_proposes_a_split_for_oversized_issues(self):
+        for term in ("`validate-issue`", "more than 6 acceptance criteria", "propose a split to the person",
+                     "never blocks intake"):
+            self.assertIn(term, self.flat, term)
+
     def test_cited_files_exist(self):
         for path in set(re.findall(r"`((?:docs|contracts|config)/[\w./-]+\.(?:md|json))`", self.text)):
             self.assertTrue((ROOT / path).is_file(), path)
