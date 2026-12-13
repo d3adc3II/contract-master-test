@@ -18,6 +18,8 @@ STICKY = FINAL + ("escalated",)
 FORBIDDEN_TOP = ("version", "automation_enabled", "linear_workspace", "reviewed_master_commits")
 REGISTRY_PATH = "config/registry.json"
 MAX_PAGES = 100
+# A person's PR with this label is theirs to merge; governance review skips it.
+OWNER_MERGE_LABEL = "owner-merge"
 
 
 def git_run(root, *args):
@@ -222,6 +224,11 @@ class Governance:
         }
 
     def _eligibility(self, repo, block, pull, files, head_registry, merge_base_registry):
+        labels = pull.get("labels")
+        if isinstance(labels, list) and any(
+                isinstance(label, dict) and label.get("name") == OWNER_MERGE_LABEL
+                for label in labels):
+            return "Owner merges this PR", None
         if pull.get("draft"):
             return "Draft PR", None
         if (pull.get("base") or {}).get("ref") != github_app.base_branch(repo):

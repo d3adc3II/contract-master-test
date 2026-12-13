@@ -141,7 +141,11 @@ snapshotted from the trusted base registry. A registry-changing PR is evaluated
 against the registry at its merge base, not the current base branch; if the trusted
 base changed the same field since that point, the record is ineligible and the PR
 must be rebased. PR titles, bodies, labels and the PR's own registry content never
-grant eligibility, authors, paths, checks or commands.
+grant eligibility, authors, paths, checks or commands. The `owner-merge` label can
+only remove eligibility, never grant it: a PR labelled `owner-merge` is ineligible
+("Owner merges this PR"), so the person who plans to merge it by hand gets no review
+or merge racing them. Removing the label
+makes the PR eligible again on the next `review-scan`.
 
 The manager runs the snapshot checks at the exact head (`review-inspect`), Antigravity
 reviews the actual diff, and the coordinator records criterion/check evidence
