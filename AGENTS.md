@@ -4,7 +4,11 @@ This repository owns shared automation contracts and operational knowledge. Prod
 tests, architecture and product API contracts belong to their owning repositories.
 
 Read these documents explicitly before the work that needs them; links alone do not
-load context. A coordinator turn reads them by phase, as
+load context. A coordinator turn starts with `preflight --hold` before these reads:
+fixed code that takes the lease, reconciles and scans governance PRs, and never
+flushes, merges, opens a PR or goes `--live`
+([plan](docs/plans/preflight-idle-skip.md)); an idle turn stops there. A
+coordinator turn reads them by phase after that, as
 [the coordinator prompt](docs/operations/coordinator-prompt.md) says; Claude already
 has the two documents CLAUDE.md imports and does not read them again:
 

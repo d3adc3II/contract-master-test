@@ -438,6 +438,13 @@ class PreflightIdleSkipDocsTests(unittest.TestCase):
         self.assertIn("do not rerun `turn-start`, `turn-brief`, `reconcile` or the review commands", core)
         self.assertIn("its `gaps` and `scan` name any repository behind and any PR to retry", core)
 
+    def test_agents_md_lets_preflight_run_before_the_reading(self):
+        """PR #161 review (owner chose A): AGENTS.md and the prompt must agree on the order."""
+        agents = flat(read("AGENTS.md"))
+        self.assertIn("A coordinator turn starts with `preflight --hold` before these reads", agents)
+        self.assertIn("never flushes, merges, opens a PR or goes `--live`", agents)
+        self.assertIn("an idle turn stops there", agents)
+
     def test_precheck_runs_preflight(self):
         config = json.loads(read("config/orca-automation.json"))
         self.assertTrue(config["precheck"].endswith("python3 -m contract_master preflight >/dev/null; test $? -ne 3; }"))
