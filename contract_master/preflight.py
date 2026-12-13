@@ -43,7 +43,7 @@ def run(lease_api, steps, hold):
         lease = lease_api.start()["lease"]
     except ContractError:
         return {"idle": False, "reason": "lease held", "lease": None, "brief": None, "reconcile": None,
-                "scan": None, "reviews": None}
+                "gaps": None, "scan": None, "reviews": None}
     keep = False
     try:
         brief = steps.brief()
@@ -61,7 +61,7 @@ def run(lease_api, steps, hold):
         reason = idle_reason(brief, reconcile, refresh_error, gaps, scan, reviews, outbox)
         keep = hold and reason is not None
         return {"idle": reason is None, "reason": reason, "lease": lease if keep else None, "brief": brief,
-                "reconcile": reconcile, "scan": scan, "reviews": reviews}
+                "reconcile": reconcile, "gaps": gaps, "scan": scan, "reviews": reviews}
     finally:
         if not keep:
             lease_api.end(lease)

@@ -9,8 +9,7 @@ minutes." and stop. Otherwise its lease is yours: do not rerun `turn-start`,
 the turn without it.
 
 Then read by phase: always `docs/policies/context-and-security.md`
-and `docs/operations/HANDOFF.md` (CLAUDE.md imports the workflow and superpowers
-policies); read `docs/operations/orca.md` by section (`grep -n '^#'`, then the
+and `docs/operations/HANDOFF.md`; read `docs/operations/orca.md` by section (`grep -n '^#'`, then the
 sections the next step needs) before any lease, outbox, dispatch, verification,
 `settle-external` or governance step; read `docs/operations/pilot.md` before any
 `--live` command; `docs/onboarding/repositories.md` only for onboarding or a registry
@@ -73,8 +72,8 @@ Its `reconcile` is `reconcile --lease <lease> --summary` (full output in a priva
 file). Leave parents, incomplete work and
 unmet dependencies unqueued with their reasons; clarify missing requirements in Linear
 through the outbox. Its `reviews` is `review-list --summary` after `review-refresh`,
-`review-gap` and `review-scan` (skipped on `"refresh refused"`; report it); its `scan`
-names any PR to retry. Else run those three with `--lease <lease>`, then the list.
+`review-gap` and `review-scan` (skipped on `"refresh refused"`; report it); its `gaps` and
+`scan` name any repository behind and any PR to retry. Else run those three with `--lease <lease>`, then the list.
 
 Read manager state only through the manager: `tasks` (add `--issue ISSUE`), `show
 TASK`, `outbox-list`, `review-list --summary` and `review-show KEY`. Never open

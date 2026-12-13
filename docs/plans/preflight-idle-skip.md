@@ -60,7 +60,7 @@ Not in `LEASE_COMMANDS`, because it takes its own lease. In order:
    Review rows and scan records in phase `ineligible` (an `owner-merge` PR) are not
    work; a scan retry always is (PR #161 review).
 4. Output: `{"idle": bool, "reason": str, "lease": <id or null>, "brief": ...,
-   "reconcile": <summary>, "scan": <scan result>, "reviews": <list summary>}`. The
+   "reconcile": <summary>, "gaps": <gap rows>, "scan": <scan result>, "reviews": <list summary>}`. The
    gap, scan and review-list steps read the registry again after refresh, which may
    fast-forward to a merge that changed it (PR #161 review). No ownership tokens.
 5. `finally`: end the lease, unless `--hold` was given and the result is not idle.

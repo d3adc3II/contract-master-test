@@ -171,7 +171,7 @@ class PreflightTests(unittest.TestCase):
     def test_output_has_no_token(self):
         result, _ = self.run_steps(hold=True, brief={**idle_brief(), "tasks": [{"id": "task-1"}]})
         self.assertNotIn("token", json.dumps(result))
-        self.assertEqual(set(result), {"idle", "reason", "lease", "brief", "reconcile", "scan", "reviews"})
+        self.assertEqual(set(result), {"idle", "reason", "lease", "brief", "reconcile", "gaps", "scan", "reviews"})
 
     def test_scan_retry_is_handed_over(self):
         """PR #161 review: the turn must see which PR read failed, since it does not rescan."""
@@ -179,6 +179,14 @@ class PreflightTests(unittest.TestCase):
         result, _ = self.run_steps(hold=True, scan=scan)
         self.assertEqual(result["reason"], "scan records")
         self.assertEqual(result["scan"], scan)
+        self.lease.end(result["lease"])
+
+    def test_gaps_are_handed_over(self):
+        """PR #161 review: the turn must see which repository is behind, since it does not rerun review-gap."""
+        gaps = [{"repo": "d3hl/contract-master", "head": "a", "tip": "b", "current": False}]
+        result, _ = self.run_steps(hold=True, gap={"gaps": gaps})
+        self.assertEqual(result["reason"], "scan gap")
+        self.assertEqual(result["gaps"], gaps)
         self.lease.end(result["lease"])
 
     def test_owner_merge_records_are_not_work(self):

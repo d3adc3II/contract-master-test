@@ -436,7 +436,7 @@ class PreflightIdleSkipDocsTests(unittest.TestCase):
         self.assertIn("A preflight or turn holds the lease; run again in about 10 minutes.", core)
         self.assertIn("If `preflight` fails, run the turn without it", core)
         self.assertIn("do not rerun `turn-start`, `turn-brief`, `reconcile` or the review commands", core)
-        self.assertIn("its `scan` names any PR to retry", core)
+        self.assertIn("its `gaps` and `scan` name any repository behind and any PR to retry", core)
 
     def test_precheck_runs_preflight(self):
         config = json.loads(read("config/orca-automation.json"))
