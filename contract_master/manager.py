@@ -412,11 +412,20 @@ class Manager:
     @staticmethod
     def _same_findings(recorded, verifier):
         """The record may re-rate findings upward but may not reword, add or drop one."""
-        if sorted(finding_text(f) for f in recorded) != sorted(finding_text(f) for f in verifier):
+        def counts(findings, blocking_only=False):
+            result = {}
+            for finding in findings:
+                if blocking_only and finding_severity(finding) != "blocking":
+                    continue
+                text = finding_text(finding)
+                result[text] = result.get(text, 0) + 1
+            return result
+
+        if counts(recorded) != counts(verifier):
             raise ContractError("Recorded findings differ from the verifier output")
-        severities = {finding_text(f): finding_severity(f) for f in verifier}
-        for finding in recorded:
-            if finding_severity(finding) == "advisory" and severities[finding_text(finding)] == "blocking":
+        recorded_blocking, verifier_blocking = counts(recorded, True), counts(verifier, True)
+        for text, count in verifier_blocking.items():
+            if recorded_blocking.get(text, 0) < count:
                 raise ContractError("A recorded verdict cannot lower a blocking finding")
 
     def verify(self, task_id, token, result, verifier_output=None):
@@ -444,14 +453,9 @@ class Manager:
             if result["verdict"] == "pass":
                 if not passed or corrections:
                     raise ContractError("Passing verdict conflicts with evidence")
-            elif not passed:
-                if not result["corrections"]:
-                    raise ContractError("Rework needs actionable corrections")
-            elif corrections:
-                pass
-            elif advisory:
-                raise ContractError("Advisory findings do not need rework")
-            else:
+            elif not corrections:
+                if passed and advisory:
+                    raise ContractError("Advisory findings do not need rework")
                 raise ContractError("Rework needs actionable corrections")
             task["verification"] = result
             if result["verdict"] == "pass":

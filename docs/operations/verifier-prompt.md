@@ -70,8 +70,11 @@ Findings and severity: for a task, every entry in `corrections` is an object wit
 blocking for older records. Always blocking: a failed acceptance criterion; any
 security, secret-handling, permission, file-mode or sandbox finding; and any behaviour
 bug. Advisory: wording, documentation precision, style and optional improvements. When
-unsure, blocking. For a governance PR, every entry in `corrections` stays a plain
-non-empty string (one per defect), and any defect means the verdict is "changes".
+unsure, blocking. Every failed acceptance criterion and every failed check must have
+its own blocking finding that names it and says what to fix; a "rework" verdict always
+has at least one blocking finding. For a governance PR, every entry in `corrections`
+stays a plain non-empty string (one per defect), and any defect means the verdict is
+"changes".
 
 Verdict: for a task, "pass" only if every criterion passed, every check passed, and
 there is no blocking finding; "pass" with advisory findings is allowed. Any real

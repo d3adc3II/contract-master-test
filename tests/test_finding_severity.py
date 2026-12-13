@@ -6,7 +6,7 @@ from pathlib import Path
 
 from contract_master import __main__ as cli
 from contract_master.contracts import ContractError, ROOT, validate
-from contract_master.manager import is_correction
+from contract_master.manager import Manager, is_correction
 
 from support import WorkflowFixture
 
@@ -115,6 +115,40 @@ class VerifySeverityTests(WorkflowFixture):
             self.verify("rework", [])
         self.assertIn("Rework needs actionable corrections", str(caught.exception))
 
+    def failed_report(self, corrections):
+        report = self.verification()
+        report["verdict"] = "rework"
+        report["corrections"] = corrections
+        return report
+
+    def test_rework_with_a_failed_criterion_and_advisory_only_is_refused(self):
+        self.start(); self.implement()
+        failed = self.failed_report([self.advisory("Fix parser")])
+        failed["acceptance_evidence"][0]["passed"] = False
+        with self.assertRaises(ContractError) as caught:
+            self.manager.verify(self.task_id, self.token, failed)
+        self.assertIn("Rework needs actionable corrections", str(caught.exception))
+        self.assertEqual(self.manager.task(self.task_id)["phase"], "verifying")
+
+    def test_rework_with_a_failed_check_and_advisory_only_is_refused(self):
+        self.start(); self.implement()
+        failed = self.failed_report([self.advisory("Fix parser")])
+        failed["checks"][0]["passed"] = False
+        with self.assertRaises(ContractError) as caught:
+            self.manager.verify(self.task_id, self.token, failed)
+        self.assertIn("Rework needs actionable corrections", str(caught.exception))
+        self.assertEqual(self.manager.task(self.task_id)["phase"], "verifying")
+
+    def test_raised_advisory_on_a_failed_criterion_reworks(self):
+        self.start(); self.implement()
+        verifier = self.failed_report([self.advisory("Fix parser")])
+        verifier["acceptance_evidence"][0]["passed"] = False
+        recorded = self.failed_report([self.blocking("Fix parser")])
+        recorded["acceptance_evidence"][0]["passed"] = False
+        self.manager.verify(self.task_id, self.token, recorded, verifier_output=verifier)
+        task = self.manager.task(self.task_id)
+        self.assertEqual((task["phase"], task["attempt"]), ("rework", 1))
+
     def test_one_correction_reworks_then_escalates_at_attempt_two(self):
         self.start(); self.implement()
         self.verify("rework", [self.blocking()])
@@ -133,6 +167,33 @@ class VerifySeverityTests(WorkflowFixture):
         recorded["corrections"] = [self.blocking("Possible edge case")]
         self.manager.verify(self.task_id, self.token, recorded, verifier_output=verifier)
         self.assertEqual(self.manager.task(self.task_id)["phase"], "rework")
+
+    def assert_same_text_order_accepted(self, reverse):
+        self.start(); self.implement()
+        findings = [self.advisory("Fix parser"), self.blocking("Fix parser")]
+        verifier = self.verification()
+        verifier["verdict"] = "rework"
+        verifier["corrections"] = list(findings)
+        recorded = self.verification()
+        recorded["verdict"] = "rework"
+        recorded["corrections"] = list(reversed(findings)) if reverse else list(findings)
+        self.manager.verify(self.task_id, self.token, recorded, verifier_output=verifier)
+        self.assertEqual(self.manager.task(self.task_id)["phase"], "rework")
+
+    def test_same_text_severities_are_accepted_in_verifier_order(self):
+        self.assert_same_text_order_accepted(reverse=False)
+
+    def test_same_text_severities_are_accepted_in_reverse_order(self):
+        self.assert_same_text_order_accepted(reverse=True)
+
+    def test_lowering_one_blocking_of_two_same_text_findings_is_refused(self):
+        advisory, blocking = self.advisory("Fix parser"), self.blocking("Fix parser")
+        for verifier in ([blocking, advisory], [advisory, blocking]):
+            with self.subTest(verifier=verifier):
+                with self.assertRaises(ContractError) as caught:
+                    Manager._same_findings([advisory, advisory], verifier)
+                self.assertIn("A recorded verdict cannot lower a blocking finding",
+                              str(caught.exception))
 
     def assert_wrong_verifier_binding(self, field, value):
         self.start(); self.implement()
@@ -270,12 +331,17 @@ class SeverityDocsTests(unittest.TestCase):
         for phrase in ('"text"', '"severity"', "blocking", "advisory", "back-compatible"):
             self.assertIn(phrase, contract)
 
+        prompt_lower = prompt.lower()
+        self.assertIn("every failed check must have its own blocking finding", prompt_lower)
+
         workflow = self.read("docs/policies/workflow.md").lower()
-        for phrase in ("only corrections cause rework", "advisory findings"):
+        for phrase in ("only corrections cause rework", "advisory findings",
+                       "a rework verdict always needs a correction"):
             self.assertIn(phrase, workflow)
 
         phases = self.read("docs/operations/coordinator-phases.md")
-        for phrase in ("--verifier-output", "raise an advisory finding to blocking"):
+        for phrase in ("--verifier-output", "raise an advisory finding to blocking",
+                       "raise the relevant one to blocking"):
             self.assertIn(phrase, phases)
 
         skill = self.read(".claude/skills/cm-completion/SKILL.md")
