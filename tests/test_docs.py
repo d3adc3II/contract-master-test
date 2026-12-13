@@ -448,10 +448,10 @@ class PreflightIdleSkipDocsTests(unittest.TestCase):
     def test_precheck_runs_preflight(self):
         config = json.loads(read("config/orca-automation.json"))
         self.assertTrue(config["precheck"].endswith("python3 -m contract_master preflight >/dev/null; test $? -ne 3; }"))
-        self.assertEqual(config["precheck_timeout_seconds"], 900)
+        self.assertEqual(config["precheck_timeout_seconds"], 600)
         orca = flat(read("docs/operations/orca.md"))
         self.assertIn("`preflight` exits 3", orca)
-        self.assertIn("900 s", orca)
+        self.assertIn("Orca allows at most 600 s", orca)
 
 
 if __name__ == "__main__":

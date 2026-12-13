@@ -83,7 +83,10 @@ and ends the lease. `preflight` exits 3 only when nothing is open, queued, retri
 pending in the outbox (an `ineligible` governance record, such as an `owner-merge`
 PR, is not work); the precheck then skips the tick, and because a skip is not
 `completed` the next tick checks again. Any other exit, including a crash, starts the
-turn. Reconcile alone takes 7 to 8 minutes, so the precheck timeout is 900 s. A turn,
+turn. Reconcile alone takes 7 to 8 minutes (preflight took 447 s on 2026-12-13), so the
+precheck timeout is 600 s (Orca allows at most 600 s). A precheck that times out skips the
+tick, which Ops watch reports as a missed coordinator run; the fix is a faster
+reconcile (Beads `contract-master-cu9`). A turn,
 scheduled or manual ("Run now" skips the precheck), starts with `preflight --hold`
 and stops at once when it is idle.
 
