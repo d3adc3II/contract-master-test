@@ -1,0 +1,59 @@
+"""Idle-skip before a coordinator turn (docs/plans/preflight-idle-skip.md).
+
+Runs the reads and the Linear/governance discovery a turn starts with, under its own lease,
+without Claude. Idle only when every rule holds; anything else, including an exception, is work.
+It never flushes, goes live, opens a PR or merges: `steps` offers no such call.
+"""
+from .contracts import ContractError
+
+IDLE_EXIT = 3
+
+
+def idle_reason(brief, reconcile, refresh_error, gaps, scan, reviews, outbox):
+    """None when idle; otherwise the first rule that fails, in the design's order."""
+    rules = (
+        ("brief incomplete", brief.get("complete") is not True),
+        ("active tasks", bool(brief.get("tasks"))),
+        ("open reviews", bool(brief.get("reviews"))),
+        ("spool files", brief.get("spool") != []),
+        ("local handoffs", bool(brief.get("local_handoffs"))),
+        ("queued", bool(reconcile.get("queued"))),
+        ("retry", bool(reconcile.get("retry"))),
+        ("summary failed", "summary_failed" in reconcile or "queued" not in reconcile),
+        ("refresh refused", refresh_error is not None),
+        ("scan gap", any(row.get("current") is not True for row in gaps)),
+        ("scan records", scan is None or bool(scan.get("records"))),
+        ("open review rows", bool(reviews.get("rows"))),
+        ("outbox not empty", outbox != []),
+    )
+    return next((reason for reason, failed in rules if failed), None)
+
+
+def run(lease_api, steps, hold):
+    """Take a lease, run the turn's opening steps, and keep the lease only for `hold` with work."""
+    try:
+        lease = lease_api.start()["lease"]
+    except ContractError:
+        return {"idle": False, "reason": "lease held", "lease": None, "brief": None, "reconcile": None,
+                "reviews": None}
+    keep = False
+    try:
+        brief = steps.brief()
+        reconcile = steps.reconcile(lease)
+        refresh_error, scan = None, None
+        try:
+            steps.refresh(lease)
+        except ContractError as exc:
+            refresh_error = str(exc)
+        gaps = steps.gap(lease).get("gaps") or []
+        if refresh_error is None:
+            scan = steps.scan(lease)
+        reviews = steps.reviews()
+        outbox = steps.outbox()
+        reason = idle_reason(brief, reconcile, refresh_error, gaps, scan, reviews, outbox)
+        keep = hold and reason is not None
+        return {"idle": reason is None, "reason": reason, "lease": lease if keep else None, "brief": brief,
+                "reconcile": reconcile, "reviews": reviews}
+    finally:
+        if not keep:
+            lease_api.end(lease)
