@@ -7,6 +7,14 @@ It never flushes, goes live, opens a PR or merges: `steps` offers no such call.
 from .contracts import ContractError
 
 IDLE_EXIT = 3
+# Governance phases a turn leaves alone: an `ineligible` record (for example `owner-merge`) is
+# merged by a person (docs/operations/coordinator-phases.md, Governance).
+NO_WORK = ("ineligible",)
+
+
+def work(rows):
+    """Rows a turn must act on: any but an ineligible record; a scan retry always counts."""
+    return [row for row in rows or [] if row.get("retry") or row.get("phase") not in NO_WORK]
 
 
 def idle_reason(brief, reconcile, refresh_error, gaps, scan, reviews, outbox):
@@ -14,7 +22,7 @@ def idle_reason(brief, reconcile, refresh_error, gaps, scan, reviews, outbox):
     rules = (
         ("brief incomplete", brief.get("complete") is not True),
         ("active tasks", bool(brief.get("tasks"))),
-        ("open reviews", bool(brief.get("reviews"))),
+        ("open reviews", bool(work(brief.get("reviews")))),
         ("spool files", brief.get("spool") != []),
         ("local handoffs", bool(brief.get("local_handoffs"))),
         ("queued", bool(reconcile.get("queued"))),
@@ -22,8 +30,8 @@ def idle_reason(brief, reconcile, refresh_error, gaps, scan, reviews, outbox):
         ("summary failed", "summary_failed" in reconcile or "queued" not in reconcile),
         ("refresh refused", refresh_error is not None),
         ("scan gap", any(row.get("current") is not True for row in gaps)),
-        ("scan records", scan is None or bool(scan.get("records"))),
-        ("open review rows", bool(reviews.get("rows"))),
+        ("scan records", scan is None or bool(work(scan.get("records")))),
+        ("open review rows", bool(work(reviews.get("rows")))),
         ("outbox not empty", outbox != []),
     )
     return next((reason for reason, failed in rules if failed), None)
@@ -35,7 +43,7 @@ def run(lease_api, steps, hold):
         lease = lease_api.start()["lease"]
     except ContractError:
         return {"idle": False, "reason": "lease held", "lease": None, "brief": None, "reconcile": None,
-                "reviews": None}
+                "scan": None, "reviews": None}
     keep = False
     try:
         brief = steps.brief()
@@ -53,7 +61,7 @@ def run(lease_api, steps, hold):
         reason = idle_reason(brief, reconcile, refresh_error, gaps, scan, reviews, outbox)
         keep = hold and reason is not None
         return {"idle": reason is None, "reason": reason, "lease": lease if keep else None, "brief": brief,
-                "reconcile": reconcile, "reviews": reviews}
+                "reconcile": reconcile, "scan": scan, "reviews": reviews}
     finally:
         if not keep:
             lease_api.end(lease)

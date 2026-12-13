@@ -171,7 +171,31 @@ class PreflightTests(unittest.TestCase):
     def test_output_has_no_token(self):
         result, _ = self.run_steps(hold=True, brief={**idle_brief(), "tasks": [{"id": "task-1"}]})
         self.assertNotIn("token", json.dumps(result))
-        self.assertEqual(set(result), {"idle", "reason", "lease", "brief", "reconcile", "reviews"})
+        self.assertEqual(set(result), {"idle", "reason", "lease", "brief", "reconcile", "scan", "reviews"})
+
+    def test_scan_retry_is_handed_over(self):
+        """PR #161 review: the turn must see which PR read failed, since it does not rescan."""
+        scan = {"records": [{"number": 7, "retry": True, "error": "Malformed pull request"}]}
+        result, _ = self.run_steps(hold=True, scan=scan)
+        self.assertEqual(result["reason"], "scan records")
+        self.assertEqual(result["scan"], scan)
+        self.lease.end(result["lease"])
+
+    def test_owner_merge_records_are_not_work(self):
+        """An `ineligible` record (owner-merge) needs no turn: coordinator-phases.md, Governance."""
+        row = {"key": "d3hl/contract-master#161", "phase": "ineligible", "head_sha": "a", "url": "u",
+               "reason": "Owner merges this PR"}
+        result, _ = self.run_steps(brief={**idle_brief(), "reviews": [row]},
+                                   scan={"records": [{**row, "number": 161}]},
+                                   reviews={"rows": [row], "closed": {}})
+        self.assertEqual((result["idle"], result["reason"]), (True, None))
+
+    def test_other_open_phases_stay_work(self):
+        for phase in ("verifying", "changes_requested", "awaiting_merge", "merged"):
+            row = {"key": "a/b#2", "phase": phase}
+            self.assert_not_idle("open reviews", brief={**idle_brief(), "reviews": [row]})
+            self.assert_not_idle("scan records", scan={"records": [row]})
+            self.assert_not_idle("open review rows", reviews={"rows": [row], "closed": {}})
 
     def test_idle_exit_code_is_three(self):
         self.assertEqual(preflight.IDLE_EXIT, 3)
@@ -212,6 +236,50 @@ class PreflightCliTests(unittest.TestCase):
         self.assertEqual(printed, {"ok": True, "result": {"idle": True, "reason": None}})
         code, _ = self.main_exit({"idle": False, "reason": "queued"})
         self.assertIsNone(code)
+
+    def test_wiring_rereads_the_registry_after_refresh(self):
+        """PR #161 review: refresh may fast-forward to a merge that changed the registry's checks."""
+        from unittest import mock
+        from contract_master import __main__ as cli
+        from contract_master.contracts import ROOT
+        registry_path = Path(self.temp.name) / "registry.json"
+        registry = json.loads((ROOT / "config/registry.json").read_text())
+        registry_path.write_text(json.dumps(registry))
+        seen = {}
+
+        def refresh(store, current, args):
+            registry_path.write_text(json.dumps({**registry, "marker": "after refresh"}))
+            return {"refreshed": True}
+
+        def capture(name, value):
+            def step(store, current, args):
+                seen[name] = current.get("marker")
+                return value
+            return step
+
+        class Governance:
+            def __init__(self, store, current):
+                seen["reviews"] = current.get("marker")
+
+            def list(self):
+                return []
+
+        class Intake:
+            def __init__(self, manager, orca, workspace):
+                pass
+
+            def reconcile(self):
+                return []
+
+        args = cli.parser().parse_args(["--registry", str(registry_path), "--database", self.database, "preflight"])
+        with mock.patch.object(cli, "Orca"), mock.patch.object(cli, "Intake", Intake), \
+                mock.patch.object(cli.brief, "turn_brief", return_value=idle_brief()), \
+                mock.patch.object(cli, "review_refresh", refresh), \
+                mock.patch.object(cli, "review_gap", capture("gap", {"gaps": []})), \
+                mock.patch.object(cli, "review_scan", capture("scan", {"records": []})), \
+                mock.patch.object(cli.governance, "Governance", Governance):
+            cli.run(args)
+        self.assertEqual(seen, {"gap": "after refresh", "scan": "after refresh", "reviews": "after refresh"})
 
     def test_wiring_reaches_no_write_path(self):
         from unittest import mock

@@ -73,8 +73,8 @@ Its `reconcile` is `reconcile --lease <lease> --summary` (full output in a priva
 file). Leave parents, incomplete work and
 unmet dependencies unqueued with their reasons; clarify missing requirements in Linear
 through the outbox. Its `reviews` is `review-list --summary` after `review-refresh`,
-`review-gap` and `review-scan` (scan skipped on `"refresh refused"`; report it); without
-preflight run those three with `--lease <lease>`, then the list.
+`review-gap` and `review-scan` (skipped on `"refresh refused"`; report it); its `scan`
+names any PR to retry. Else run those three with `--lease <lease>`, then the list.
 
 Read manager state only through the manager: `tasks` (add `--issue ISSUE`), `show
 TASK`, `outbox-list`, `review-list --summary` and `review-show KEY`. Never open

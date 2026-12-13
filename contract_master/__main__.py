@@ -282,9 +282,10 @@ def preflight_steps(store, registry, args):
         brief=lambda: brief.turn_brief(store, registry, Orca()),
         reconcile=reconcile,
         refresh=lambda lease: review_refresh(store, registry, leased(lease)),
-        gap=lambda lease: review_gap(store, registry, leased(lease)),
-        scan=lambda lease: review_scan(store, registry, leased(lease)),
-        reviews=lambda: summarize_reviews(governance.Governance(store, registry).list()),
+        # Refresh may fast-forward to a merge that changed the registry: read it again after.
+        gap=lambda lease: review_gap(store, read(args.registry), leased(lease)),
+        scan=lambda lease: review_scan(store, read(args.registry), leased(lease)),
+        reviews=lambda: summarize_reviews(governance.Governance(store, read(args.registry)).list()),
         outbox=outbox)
 
 

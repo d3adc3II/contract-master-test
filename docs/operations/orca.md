@@ -80,7 +80,8 @@ After `turn-check`, the precheck runs `python3 -m contract_master preflight`
 ([plan](../plans/preflight-idle-skip.md)). It takes the lease, runs the brief,
 `reconcile --summary` and the governance refresh, gap and scan steps without Claude,
 and ends the lease. `preflight` exits 3 only when nothing is open, queued, retried or
-pending in the outbox; the precheck then skips the tick, and because a skip is not
+pending in the outbox (an `ineligible` governance record, such as an `owner-merge`
+PR, is not work); the precheck then skips the tick, and because a skip is not
 `completed` the next tick checks again. Any other exit, including a crash, starts the
 turn. Reconcile alone takes 7 to 8 minutes, so the precheck timeout is 900 s. A turn,
 scheduled or manual ("Run now" skips the precheck), starts with `preflight --hold`
