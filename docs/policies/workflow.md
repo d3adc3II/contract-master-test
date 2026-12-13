@@ -63,8 +63,11 @@ template (a **Bug Report** is turned into an Executable Task; see the
 [issue template](../templates/issue.md)), fills the
 machine block only with what the person settled in the chat (open points are asked,
 not guessed), adds `needs-approval` to every issue it creates, and gives the person
-the issue link. When the issue's project has an open milestone that fits the work,
-Claude sets it and names it to the person; otherwise it leaves the milestone empty.
+the issue link. Claude runs `validate-issue` before giving the link. When
+`validate-issue` warns that the issue has more than 6 acceptance criteria, Claude
+proposes a split to the person first. The warning is advice: it never blocks intake.
+When the issue's project has an open milestone that fits the work, Claude sets it and
+names it to the person; otherwise it leaves the milestone empty.
 A milestone is planning metadata: the manager does not read it, it is not part of
 the task revision, and setting or changing it alone needs no `needs-approval`.
 Claude never creates a milestone or sets a target date unasked. If the team has no `needs-approval` label yet, Claude creates it
