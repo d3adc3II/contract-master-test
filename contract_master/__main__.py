@@ -39,6 +39,7 @@ COMMANDS = {
     "verify": REPORT,
     "complete": REPORT,
     "draft-followup": ("task", "token"),
+    "close-escalated-pr": ("task", "token"),
     "handoff": REPORT,
     "orca-receipt": REPORT,
     "prepare-dispatch": ("task", "token", "runner"),
@@ -83,8 +84,8 @@ REPORT_METHODS = {
 
 LEASE_COMMANDS = set(REPORT_METHODS) | {
     "intake", "reconcile", "claim", "prepare-dispatch", "observe-head", "confirm-merge",
-    "open-pr", "codex-merge", "release", "supersede", "settle-external", "flush", "flush-one", "recover-not-sent",
-    "export-handoffs",
+    "open-pr", "codex-merge", "close-escalated-pr", "release", "supersede", "settle-external", "flush", "flush-one",
+    "recover-not-sent", "export-handoffs",
     "review-refresh", "review-scan", "review-gap", "review-verify", "review-merge", "review-confirm",
 }
 
@@ -102,7 +103,7 @@ def parser():
         command = sub.add_parser(name)
         for argument in positionals:
             command.add_argument(argument)
-        if name in ("prepare-dispatch", "open-pr", "codex-merge", "review-merge"):
+        if name in ("prepare-dispatch", "open-pr", "codex-merge", "review-merge", "close-escalated-pr"):
             command.add_argument("--live", action="store_true")
         if name in LEASE_COMMANDS:
             command.add_argument("--lease", required=True)
@@ -158,7 +159,9 @@ def run(args):
         return manager.verify(args.task, args.token, read(args.file), read(args.verifier_output))
     if command == "complete":
         report = read(args.file)
-        return manager.complete(args.task, args.token, report, trees=completion_trees(args, report))
+        task = manager.task(args.task)
+        return manager.complete(args.task, args.token, report, trees=completion_trees(args, report),
+                                ancestry=completion_ancestry(manager, args, task))
     if command in REPORT_METHODS:
         return getattr(manager, REPORT_METHODS[command])(args.task, args.token, read(args.file))
     if command == "doctor":
@@ -188,7 +191,7 @@ def run(args):
     if command == "confirm-merge":
         from .github import GitHub
         return manager.confirm_merge(args.task, args.token, GitHub(), args.pr_url)
-    if command in ("open-pr", "codex-merge"):
+    if command in ("open-pr", "codex-merge", "close-escalated-pr"):
         return github_writes(manager, registry, args)
     if command == "release":
         return manager.release(args.task, args.token, args.settlement_evidence)
@@ -224,6 +227,15 @@ def completion_trees(args, report):
     if not args.workspace:
         return None
     return evidence.tree_match(args.workspace, report["accepted_commit"], report["merged_commit"])
+
+
+def completion_ancestry(manager, args, task):
+    """Ancestry read from Git in --workspace for a linked follow-up, else None."""
+    linkage = task.get("followup_of") if isinstance(task, dict) else None
+    if not args.workspace or not isinstance(linkage, dict):
+        return None
+    escalated = manager.task(linkage["task"])
+    return evidence.descends(args.workspace, escalated["output_commit"], task["output_commit"])
 
 
 def list_tasks(store, issue=None):
@@ -310,7 +322,7 @@ def syntax_sheet():
     lines = []
     for name, positionals in COMMANDS.items():
         words = [name, *(argument.upper() for argument in positionals)]
-        if name in ("prepare-dispatch", "open-pr", "codex-merge", "review-merge"):
+        if name in ("prepare-dispatch", "open-pr", "codex-merge", "review-merge", "close-escalated-pr"):
             words.append("[--live]")
         if name == "draft-followup":
             words.append("--file FILE")
@@ -325,17 +337,23 @@ def github_writes(manager, registry, args):
     from . import github_app
     task = manager.task(args.task)
     repo = registry["repositories"][task["issue"]["repo_id"]]
-    role = "pr" if args.command == "open-pr" else "merge"
+    role = "pr" if args.command in ("open-pr", "close-escalated-pr") else "merge"
     if not args.live:
-        steps = (["find PR for " + str(task["branch"]), "push output commit if needed", "open PR if missing"]
-                 if role == "pr" else ["read PR and reviews", "post " + github_app.CHECK_NAME, "approve exact commit",
-                                       "wait up to 60 s for checks to settle", "merge with sha", "confirm-merge"])
+        if args.command == "close-escalated-pr":
+            steps = ["read escalated PR", "comment with follow-up link once", "close PR if open"]
+        elif role == "pr":
+            steps = ["find PR for " + str(task["branch"]), "push output commit if needed", "open PR if missing"]
+        else:
+            steps = ["read PR and reviews", "post " + github_app.CHECK_NAME, "approve exact commit",
+                     "wait up to 60 s for checks to settle", "merge with sha", "confirm-merge"]
         return {"dry_run": True, "phase": task["phase"], "output_commit": task["output_commit"], "steps": steps,
                 "blockers": github_app.problems(repo)}
     blockers = github_app.problems(repo)
     if not registry["automation_enabled"] or not repo["merge_gate_audited"] or blockers:
         raise ContractError("Live GitHub writes are not enabled: " + "; ".join(blockers or ["activation gates"]))
     app = github_app.RepoApp(repo, role)
+    if args.command == "close-escalated-pr":
+        return manager.close_escalated_pr(args.task, args.token, app)
     if role == "pr":
         return manager.open_pr(args.task, args.token, app)
     from .github import GitHub

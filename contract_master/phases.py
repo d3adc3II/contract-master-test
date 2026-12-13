@@ -23,6 +23,8 @@ OPERATIONS = {
     "release": ("done", "escalated"),
     # The follow-up draft only reads the escalated task; the phase itself does not change.
     "draft_followup": ("escalated",),
+    # The follow-up task is done and still owned until release; the escalated task stays escalated.
+    "close_escalated_pr": ("done",),
     "supersede": ACTIVE,
     # A PR merged or closed outside the manager; not implementing, where a DeepSeek worker may still run.
     "settle_external": ("planning", "ready", "verifying", "rework", "awaiting_review"),

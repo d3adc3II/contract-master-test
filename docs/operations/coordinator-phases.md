@@ -150,6 +150,11 @@ then reuse the verification checks and pass `--workspace` (`cm-completion` step 
 COMPLETE verdict (rows 1-7), then report row 8. On HOLD, do not run it: for a pending
 check alone, record it with `handoff` and check again next turn; escalate any failure.
 
+After `complete` on a linked follow-up task, pass `--workspace` so the manager reads the
+ancestry itself. If the result has `followup_closure.closed: true`, run
+`close-escalated-pr TASK TOKEN --live` before `release`; if `closed: false`, record the
+reason with `handoff`.
+
 ## Settle external
 
 A task blocked "Issue is closed" whose PR a person merged or closed by hand, or whose

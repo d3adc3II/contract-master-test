@@ -1,0 +1,468 @@
+"""D3S-229: a completed follow-up closes the escalated issue and its pull request."""
+import json
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from contract_master import __main__ as cli
+from contract_master import evidence
+from contract_master.contracts import ContractError, ROOT
+from contract_master.outbox import BeforeSendError
+from contract_master.store import Store
+
+import test_followup_draft as followup_tests
+from support import B, C, FakeApp, FakeReader
+
+PR_URL = "https://github.com/example/repo/pull/8"
+ESCALATED_URL = "https://github.com/example/repo/pull/7"
+
+
+class CloseApp:
+    """In-memory GitHub for close_escalated_pr; records every call and write."""
+    def __init__(self, state="open", merged=False, comments=()):
+        self.pull_record = {"number": 7, "state": state, "merged": merged}
+        self.comments = [{"body": body} for body in comments]
+        self.calls, self.writes = [], []
+
+    def pull(self, number):
+        self.calls.append(("pull", number))
+        return dict(self.pull_record)
+
+    def issue_comments(self, number):
+        self.calls.append(("issue_comments", number))
+        return list(self.comments)
+
+    def comment(self, number, body):
+        self.calls.append(("comment", number))
+        self.writes.append(("comment", number, body))
+        self.comments.append({"body": body})
+
+    def close_pull(self, number):
+        self.calls.append(("close_pull", number))
+        self.writes.append(("close", number))
+        self.pull_record["state"] = "closed"
+
+
+class FollowupCloseFixture(followup_tests.FollowupFixture):
+    """An escalated task at a real commit, its delivered follow-up issue, and a follow-up task."""
+
+    def setUp(self):
+        super().setUp()
+        self.work, self.base, self.esc, self.head, self.merged = self.make_repository()
+        self.escalate()
+        self.escalated_at(self.esc)
+        self.draft_result = self.manager.draft_followup(self.task_id, self.token, self.draft())
+        self.block = self.draft_result["block"]
+        self.deliver()
+
+    # A real repository: base <- escalated <- verified head, and a squash merge off base only.
+    def git_in(self, repo, *args):
+        return subprocess.check_output(["git", "-C", str(repo), *args], stderr=subprocess.PIPE).decode()
+
+    def make_commit(self, repo, message, files):
+        for name, text in files.items():
+            path = repo / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text)
+        self.git_in(repo, "add", "-A")
+        self.git_in(repo, "commit", "-qm", message)
+        return self.git_in(repo, "rev-parse", "HEAD").strip()
+
+    def make_repository(self):
+        repo = self.root / "work"
+        repo.mkdir()
+        self.git_in(repo, "init", "-q")
+        self.git_in(repo, "config", "user.email", "fixture@example.invalid")
+        self.git_in(repo, "config", "user.name", "Fixture")
+        base = self.make_commit(repo, "base", {"src/parser.py": "base\n"})
+        escalated = self.make_commit(repo, "escalated", {"src/parser.py": "escalated\n"})
+        head = self.make_commit(repo, "verified head", {"tests/test_parser.py": "check\n"})
+        self.git_in(repo, "checkout", "-q", base)
+        merged = self.make_commit(repo, "squash merge off base", {"src/parser.py": "merged\n"})
+        return repo, base, escalated, head, merged
+
+    def escalated_at(self, commit):
+        with self.manager.store.transaction() as db:
+            task = Store.task(db, self.task_id)
+            task["output_commit"] = commit
+            task["pull_request"] = {"number": 7, "url": ESCALATED_URL, "opened_by": "coordinator",
+                                    "commit": commit}
+            Store.save(db, task)
+
+    def deliver(self, issue_id="issue-2", status="delivered"):
+        receipt = json.dumps({"issue_id": issue_id, "identifier": "TEST-2", "related": True})
+        with self.manager.store.transaction() as db:
+            db.execute("UPDATE outbox SET status=?,receipt=? WHERE key=?",
+                       (status, receipt if status == "delivered" else None, self.task_id + ":followup:draft"))
+
+    def followup_issue(self, base, criteria):
+        return dict(self.issue, issue_id="issue-2", identifier="TEST-2", base_commit=base,
+                    goal="Reject empty and whitespace-only tokens", acceptance_criteria=list(criteria),
+                    allowed_scope=["src/parser.py"])
+
+    def start_followup(self, base=None, criteria=None):
+        issue = self.followup_issue(self.esc if base is None else base,
+                                    self.block["acceptance_criteria"] if criteria is None else criteria)
+        self.followup_id = self.manager.intake(issue)["task_id"]
+        self.followup_token = self.manager.claim(self.followup_id, "coordinator",
+                                                 self.root / "followup-workspace", "task/two")
+        self.manager.pin_context(self.followup_id, self.followup_token, self.reference)
+        self.manager.record_plan(self.followup_id, self.followup_token,
+                                 dict(self.plan, task_id=self.followup_id))
+        return issue
+
+    def run_followup(self, head, merged):
+        task = self.manager.prepare_dispatch(self.followup_id, self.followup_token, self.runner)
+        result = {"version": "1.0", "task_id": self.followup_id, "attempt": task["attempt"],
+                  "plan_revision": 1, "context_digest": self.reference["digest"], "output_commit": head,
+                  "change_summary": "Empty and whitespace tokens rejected",
+                  "tests": self.checks(head), "unresolved_concerns": [], "artifacts": ["test log fixture"],
+                  "changed_files": ["src/parser.py"]}
+        self.manager.implementation(self.followup_id, self.followup_token, result)
+        criteria = self.manager.task(self.followup_id)["issue"]["acceptance_criteria"]
+        verification = {"version": "1.0", "task_id": self.followup_id, "author": "codex",
+                        "reviewed_commit": head, "plan_revision": 1,
+                        "context_digest": self.reference["digest"], "verdict": "pass",
+                        "acceptance_evidence": [{"criterion": criterion, "passed": True,
+                                                 "evidence": "Independent evidence for " + criterion}
+                                                for criterion in criteria],
+                        "checks": self.checks(head), "corrections": [],
+                        "diff_evidence": "git diff base..output reviewed independently"}
+        self.manager.verify(self.followup_id, self.followup_token, verification)
+        provider = MergedProvider(merged)
+        self.manager.confirm_merge(self.followup_id, self.followup_token, provider, PR_URL)
+        return PR_URL
+
+    def completion_evidence(self, accepted, merged, pr_url):
+        return {"version": "1.0", "task_id": self.followup_id, "author": "claude",
+                "accepted_commit": accepted, "merged_commit": merged, "pr_url": pr_url,
+                "reviewer": "codex-bot[bot]", "merger": "codex-bot[bot]",
+                "provider_evidence": "Fake provider: Codex approval and merge on exact head",
+                "correspondence_evidence": "Squash merge carries the accepted change",
+                "acceptance_evidence": ["Acceptance reconfirmed on the merged commit"],
+                "checks": self.checks(merged)}
+
+    def complete_followup(self, accepted, merged, pr_url, ancestry):
+        return self.manager.complete(self.followup_id, self.followup_token,
+                                     self.completion_evidence(accepted, merged, pr_url), ancestry=ancestry)
+
+    def ancestry(self, commit):
+        return evidence.descends(self.work, self.esc, commit)
+
+    def close_ready(self):
+        self.start_followup()
+        url = self.run_followup(self.head, self.merged)
+        result = self.complete_followup(self.head, self.merged, url, self.ancestry(self.head))
+        self.assertEqual(result, {"followup_closure": {"closed": True}})
+        return url
+
+    def escalated_rows(self):
+        with self.manager.store.transaction(write=False) as db:
+            return [dict(row) for row in db.execute(
+                "SELECT key,issue,payload,status FROM outbox WHERE issue=? ORDER BY sequence",
+                (self.issue["identifier"],))]
+
+    def followup_rows(self):
+        with self.manager.store.transaction(write=False) as db:
+            return [dict(row) for row in db.execute("SELECT * FROM followups ORDER BY issue")]
+
+
+class MergedProvider:
+    def __init__(self, merged):
+        self.merged = merged
+
+    def confirm(self, repo, url, commit, identity):
+        return {"accepted_commit": commit, "merged_commit": self.merged, "reviewer": "codex-bot[bot]",
+                "merger": "codex-bot[bot]", "pr_url": url, "evidence": "Fake provider merge receipt"}
+
+
+class LinkingTests(FollowupCloseFixture):
+    def test_new_task_for_the_delivered_followup_issue_is_linked(self):
+        issue = self.manager.intake(self.followup_issue(self.esc, self.block["acceptance_criteria"]))
+        self.assertTrue(issue["queued"])
+        task = self.manager.task(issue["task_id"])
+        self.assertEqual(task["followup_of"], {"task": self.task_id, "issue": self.issue["issue_id"]})
+        self.assertEqual(self.followup_rows()[0]["followup_issue"], "issue-2")
+
+    def test_an_ordinary_issue_gets_no_followup_link(self):
+        ordinary = dict(self.issue, issue_id="issue-3", identifier="TEST-3")
+        task = self.manager.task(self.manager.intake(ordinary)["task_id"])
+        self.assertNotIn("followup_of", task)
+        self.assertIsNone(self.followup_rows()[0]["followup_issue"])
+
+    def test_a_pending_draft_links_nothing(self):
+        self.deliver(status="pending")
+        task = self.manager.task(self.manager.intake(
+            self.followup_issue(self.esc, self.block["acceptance_criteria"]))["task_id"])
+        self.assertNotIn("followup_of", task)
+        self.assertIsNone(self.followup_rows()[0]["followup_issue"])
+
+
+class ClosureTests(FollowupCloseFixture):
+    def test_all_four_hold_with_a_squash_merge(self):
+        self.start_followup()
+        url = self.run_followup(self.head, self.merged)
+        self.assertFalse(self.ancestry(self.merged)["descends"])
+        before = self.escalated_rows()
+
+        result = self.complete_followup(self.head, self.merged, url, self.ancestry(self.head))
+
+        self.assertEqual(result, {"followup_closure": {"closed": True}})
+        new = [row for row in self.escalated_rows() if row["key"] not in {r["key"] for r in before}]
+        self.assertEqual({row["key"] for row in new},
+                         {self.task_id + ":followup:completion", self.task_id + ":followup:done"})
+        payloads = [json.loads(row["payload"]) for row in new]
+        self.assertTrue(any(p["kind"] == "comment" and p["body"].startswith("FOLLOW-UP COMPLETED\n")
+                            for p in payloads))
+        self.assertTrue(any(p["kind"] == "status" and p["state"] == "Done" for p in payloads))
+        record = json.loads([p["body"] for p in payloads if p["kind"] == "comment"][0].split("\n", 1)[1])
+
+        escalated = self.manager.task(self.task_id)
+        self.assertEqual(escalated["phase"], "escalated")
+        self.assertEqual(escalated["followup_completion"],
+                         dict(record, pr_closed=False))
+        self.assertEqual(record, {"followup_task": self.followup_id, "followup_issue": "TEST-2",
+                                  "accepted_commit": self.head, "merged_commit": self.merged,
+                                  "pr_url": url})
+        followup = self.manager.task(self.followup_id)
+        self.assertEqual(followup["phase"], "done")
+        self.assertEqual(followup["followup_closure"], {"closed": True})
+
+    def assert_refused(self, reason, base=None, ancestry="read", criteria=None):
+        self.start_followup(base=base, criteria=criteria)
+        url = self.run_followup(self.head, self.merged)
+        before, escalated = self.escalated_rows(), self.manager.task(self.task_id)
+        given = None if ancestry is None else self.ancestry(self.head)
+        result = self.complete_followup(self.head, self.merged, url, given)
+        self.assertEqual(result, {"followup_closure": {"closed": False, "reason": reason}})
+        self.assertEqual(self.escalated_rows(), before)
+        self.assertEqual(self.manager.task(self.task_id), escalated)
+        self.assertEqual(self.manager.task(self.followup_id)["phase"], "done")
+        return result
+
+    def test_a_different_base_leaves_the_escalated_issue_alone(self):
+        self.assert_refused("Follow-up base is not the escalated output commit", base=self.base)
+
+    def test_a_head_that_does_not_descend_leaves_the_escalated_issue_alone(self):
+        self.start_followup()
+        url = self.run_followup(self.merged, self.merged)
+        before, escalated = self.escalated_rows(), self.manager.task(self.task_id)
+        result = self.complete_followup(self.merged, self.merged, url, self.ancestry(self.merged))
+        self.assertEqual(result, {"followup_closure": {
+            "closed": False, "reason": "Verified head does not descend from the escalated output commit"}})
+        self.assertEqual(self.escalated_rows(), before)
+        self.assertEqual(self.manager.task(self.task_id), escalated)
+        self.assertEqual(self.manager.task(self.followup_id)["phase"], "done")
+
+    def test_a_missing_ancestry_read_leaves_the_escalated_issue_alone(self):
+        self.assert_refused("Ancestry not read: run complete with --workspace", ancestry=None)
+
+    def test_a_missing_carry_over_criterion_leaves_the_escalated_issue_alone(self):
+        self.assert_refused("Carry-over criterion missing from the passing verification",
+                            criteria=self.block["acceptance_criteria"][:-1])
+
+    def test_a_missing_followup_draft_leaves_the_escalated_issue_alone(self):
+        with self.manager.store.transaction() as db:
+            escalated = Store.task(db, self.task_id)
+            del escalated["followup_draft"]
+            Store.save(db, escalated)
+        self.assert_refused("Carry-over criterion missing from the passing verification")
+
+    def test_a_task_that_is_no_longer_escalated_leaves_it_alone(self):
+        with self.manager.store.transaction() as db:
+            escalated = Store.task(db, self.task_id)
+            escalated["phase"] = "superseded"
+            Store.save(db, escalated)
+        self.assert_refused("Escalated task is no longer escalated")
+
+
+class CloseEscalatedPrTests(FollowupCloseFixture):
+    def marker(self):
+        return "<!-- contract-master:" + self.task_id + ":followup-close -->"
+
+    def test_open_pull_request_gets_one_comment_then_closes(self):
+        self.close_ready()
+        app = CloseApp()
+        self.assertEqual(self.manager.close_escalated_pr(self.followup_id, self.followup_token, app),
+                         {"closed": True, "number": 7})
+        self.assertEqual([write[0] for write in app.writes], ["comment", "close"])
+        body = app.writes[0][2]
+        self.assertIn("Superseded by follow-up TEST-2, merged in " + PR_URL, body)
+        self.assertIn("(" + self.merged + ")", body)
+        self.assertIn(self.marker(), body)
+        self.assertEqual(app.pull_record["state"], "closed")
+        self.assertTrue(self.manager.task(self.task_id)["followup_completion"]["pr_closed"])
+
+        self.assertEqual(self.manager.close_escalated_pr(self.followup_id, self.followup_token, app),
+                         {"closed": True, "already": True})
+        self.assertEqual(len(app.writes), 2)
+
+    def test_a_closed_pull_request_with_the_marker_writes_nothing(self):
+        self.close_ready()
+        app = CloseApp(state="closed", comments=["earlier note", self.marker()])
+        self.assertEqual(self.manager.close_escalated_pr(self.followup_id, self.followup_token, app),
+                         {"closed": True, "number": 7})
+        self.assertEqual(app.writes, [])
+        self.assertTrue(self.manager.task(self.task_id)["followup_completion"]["pr_closed"])
+
+    def test_a_merged_pull_request_is_refused_without_writes(self):
+        self.close_ready()
+        app = CloseApp(merged=True)
+        with self.assertRaises(ContractError) as caught:
+            self.manager.close_escalated_pr(self.followup_id, self.followup_token, app)
+        self.assertIn("Escalated PR was merged; settle it by hand", str(caught.exception))
+        self.assertEqual(app.writes, [])
+        self.assertFalse(self.manager.task(self.task_id)["followup_completion"]["pr_closed"])
+
+    def test_an_unclosed_followup_is_refused_before_any_provider_call(self):
+        self.start_followup()
+        url = self.run_followup(self.head, self.merged)
+        self.complete_followup(self.head, self.merged, url, None)
+        app = CloseApp()
+        with self.assertRaises(ContractError) as caught:
+            self.manager.close_escalated_pr(self.followup_id, self.followup_token, app)
+        self.assertIn("Follow-up closure did not complete", str(caught.exception))
+        self.assertEqual(app.calls, [])
+
+    def test_a_lost_lease_writes_nothing(self):
+        self.close_ready()
+        app = CloseApp()
+        leased = []
+
+        def authorize(db):
+            leased.append(True)
+            if len(leased) > 1:
+                raise BeforeSendError("turn lease lost before provider mutation")
+
+        self.manager.store.authorize = authorize
+        with self.assertRaises(BeforeSendError):
+            self.manager.close_escalated_pr(self.followup_id, self.followup_token, app)
+        self.assertEqual(app.writes, [])
+        self.assertFalse(self.manager.task(self.task_id)["followup_completion"]["pr_closed"])
+
+    def test_settle_external_is_refused_for_an_escalated_task(self):
+        app = FakeApp()
+        with self.assertRaises(ContractError) as caught:
+            self.manager.settle_external(self.task_id, self.token, {
+                "task_id": self.task_id, "pr_url": ESCALATED_URL, "state": "merged",
+                "actor": "person", "head_sha": self.esc, "reason": "Merged by hand"}, FakeReader(app))
+        self.assertIn("Invalid phase: escalated", str(caught.exception))
+        self.assertEqual(app.writes, [])
+
+
+class AncestryTests(FollowupCloseFixture):
+    def test_descends_reads_real_ancestry(self):
+        self.assertEqual(self.ancestry(self.head),
+                         {"ancestor": self.esc, "commit": self.head, "descends": True})
+        self.assertEqual(self.ancestry(self.merged),
+                         {"ancestor": self.esc, "commit": self.merged, "descends": False})
+
+    def test_descends_refuses_an_unreadable_workspace(self):
+        with self.assertRaises(ContractError) as caught:
+            evidence.descends(self.root / "missing", self.esc, self.head)
+        self.assertIn("Cannot read ancestry in", str(caught.exception))
+
+
+class ClosureCliTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.registry = self.root / "registry.json"
+        repo = {"url": "https://github.com/example/repo", "merge_gate_audited": False,
+                "linear_projects": ["project-1"], "allowed_scope": ["src"], "checks": {}}
+        self.registry.write_text(json.dumps({"automation_enabled": False,
+                                             "repositories": {"example/repo": repo}}))
+        self.report = self.root / "completion.json"
+        self.report.write_text(json.dumps({"accepted_commit": B, "merged_commit": C}))
+
+    def parse(self, *extra, command="complete"):
+        positionals = {"complete": ["T", "TOKEN", str(self.report)],
+                       "close-escalated-pr": ["T", "TOKEN"]}[command]
+        return cli.parser().parse_args(["--registry", str(self.registry), "--database",
+                                        str(self.root / "db.sqlite3"), command, *positionals,
+                                        "--lease", "L", *extra])
+
+    def test_the_command_is_a_leased_live_github_write(self):
+        self.assertEqual(cli.COMMANDS["close-escalated-pr"], ("task", "token"))
+        self.assertIn("close-escalated-pr", cli.LEASE_COMMANDS)
+        self.assertFalse(self.parse(command="close-escalated-pr").live)
+        self.assertTrue(self.parse("--live", command="close-escalated-pr").live)
+        self.assertIn("- `close-escalated-pr TASK TOKEN [--live] --lease LEASE`", cli.syntax_sheet())
+
+    def test_without_live_it_is_a_dry_run_listing_the_steps(self):
+        task = {"id": "T", "phase": "done", "branch": "task/two", "output_commit": None,
+                "issue": {"repo_id": "example/repo", "identifier": "TEST-2"},
+                "followup_closure": {"closed": True}, "followup_of": {"task": "E"}}
+        with mock.patch.object(cli, "Manager") as manager:
+            manager.return_value.task.return_value = task
+            result = cli.run(self.parse(command="close-escalated-pr"))
+        self.assertTrue(result["dry_run"])
+        self.assertEqual(result["steps"], ["read escalated PR", "comment with follow-up link once",
+                                           "close PR if open"])
+        manager.return_value.close_escalated_pr.assert_not_called()
+
+    def run_complete(self, tasks, *extra):
+        calls = []
+        fake = mock.MagicMock()
+        fake.task.side_effect = lambda task_id: tasks[task_id]
+        fake.complete.side_effect = lambda *a, **k: calls.append(k) or "ok"
+        with mock.patch.object(cli, "Manager", return_value=fake), \
+                mock.patch.object(cli.evidence, "tree_match",
+                                  return_value={"accepted_tree": B, "merged_tree": C}) as trees, \
+                mock.patch.object(cli.evidence, "descends",
+                                  return_value={"ancestor": B, "commit": B, "descends": True}) as descends:
+            cli.run(self.parse(*extra))
+        return calls[0], trees, descends
+
+    def test_complete_passes_ancestry_for_a_linked_task_with_a_workspace(self):
+        tasks = {"T": {"id": "T", "output_commit": B, "followup_of": {"task": "E", "issue": "i"}},
+                 "E": {"output_commit": B}}
+        kwargs, trees, descends = self.run_complete(tasks, "--workspace", str(self.root))
+        descends.assert_called_once_with(str(self.root), B, B)
+        trees.assert_called_once_with(str(self.root), B, C)
+        self.assertEqual(kwargs["ancestry"], {"ancestor": B, "commit": B, "descends": True})
+
+    def test_complete_passes_no_ancestry_for_an_ordinary_task(self):
+        tasks = {"T": {"id": "T", "output_commit": B}}
+        kwargs, _, descends = self.run_complete(tasks, "--workspace", str(self.root))
+        descends.assert_not_called()
+        self.assertIsNone(kwargs["ancestry"])
+
+    def test_complete_passes_no_ancestry_without_a_workspace(self):
+        tasks = {"T": {"id": "T", "output_commit": B, "followup_of": {"task": "E", "issue": "i"}},
+                 "E": {"output_commit": B}}
+        kwargs, trees, descends = self.run_complete(tasks)
+        trees.assert_not_called()
+        descends.assert_not_called()
+        self.assertIsNone(kwargs["ancestry"])
+
+
+class FollowupCloseDocsTests(unittest.TestCase):
+    def read(self, path):
+        return (ROOT / path).read_text()
+
+    def test_workflow_states_the_escalated_followup_route(self):
+        gates = " ".join(self.read("docs/policies/workflow.md").split())
+        self.assertIn("An escalated task stays `escalated`; its follow-up issue", gates)
+        self.assertIn("`complete` also enqueues a completion comment and Done for the escalated issue", gates)
+        self.assertIn("`close-escalated-pr` closes the escalated PR", gates)
+        self.assertIn("carry-over criterion", gates)
+
+    def test_coordinator_phases_run_close_escalated_pr_before_release(self):
+        merge = " ".join(self.read("docs/operations/coordinator-phases.md").split())
+        self.assertIn("`close-escalated-pr TASK TOKEN --live` before `release`", merge)
+        self.assertIn("followup_closure.closed: true", merge)
+        self.assertIn("if `closed: false`, record the reason with `handoff`", merge)
+
+    def test_cm_completion_names_the_followup_closure_and_never_by_hand(self):
+        skill = " ".join(self.read(".claude/skills/cm-completion/SKILL.md").split())
+        self.assertIn("`close-escalated-pr TASK TOKEN --live`", skill)
+        self.assertIn("carry-over criterion", skill)
+        self.assertIn("Never close the escalated issue or PR by hand", skill)
+
+
+if __name__ == "__main__":
+    unittest.main()

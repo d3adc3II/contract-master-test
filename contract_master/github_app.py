@@ -247,3 +247,19 @@ class RepoApp:
     def merge(self, number, commit, method="squash"):
         # `sha` makes GitHub refuse the merge if the head moved after verification.
         return self.call("PUT", "/pulls/" + str(number) + "/merge", {"sha": commit, "merge_method": method})
+
+    # Closing a superseded pull request
+    def issue_comments(self, number):
+        result, page = [], 1
+        while True:
+            batch = self.call("GET", "/issues/" + str(number) + "/comments?per_page=100&page=" + str(page))
+            result.extend(batch)
+            if len(batch) < 100:
+                return result
+            page += 1
+
+    def comment(self, number, body):
+        return self.call("POST", "/issues/" + str(number) + "/comments", {"body": body})
+
+    def close_pull(self, number):
+        return self.call("PATCH", "/pulls/" + str(number), {"state": "closed"})

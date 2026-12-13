@@ -218,10 +218,30 @@ class Manager:
                     "attempt": 0, "policy": copy.deepcopy(repo), "policy_digest": digest(repo), "context": None,
                     "output_commit": None, "verification": None, "needs_replan": False, "blocked": None,
                     "workspace": None, "branch": None}
+            followup = self._delivered_followup(db, issue["issue_id"])
+            if followup:
+                db.execute("UPDATE followups SET followup_issue=? WHERE issue=?",
+                           (issue["issue_id"], followup["issue"]))
+                task["followup_of"] = {"task": followup["task"], "issue": followup["issue"]}
             db.execute("INSERT INTO tasks VALUES(?,?,?,?,?)",
                        (task_id, issue["issue_id"], revision, 1, json.dumps(task)))
             queue_comment(db, task_id + ":triage", issue["identifier"], "TRIAGE: eligible; Claude planning. " + task_id)
             return {"queued": True, "task_id": task_id}
+
+    @staticmethod
+    def _delivered_followup(db, issue_id):
+        """The unlinked follow-up whose delivered draft_issue receipt names this new issue, if any."""
+        rows = db.execute("SELECT f.issue, f.task, o.receipt FROM followups f"
+                          " JOIN outbox o ON o.key=f.draft_key"
+                          " WHERE f.followup_issue IS NULL AND o.status='delivered' ORDER BY f.rowid")
+        for row in rows:
+            try:
+                receipt = json.loads(row["receipt"])
+            except (TypeError, ValueError):
+                continue  # Not an ack we can read: it matches nothing.
+            if isinstance(receipt, dict) and receipt.get("issue_id") == issue_id:
+                return row
+        return None
 
     @staticmethod
     def _dependency(db, issue_id, status, updated_at):
@@ -594,8 +614,8 @@ class Manager:
             Store.save(db, current)
         return receipt
 
-    def complete(self, task_id, token, evidence, trees=None):
-        """Final acceptance. `trees` comes from the CLI's own Git read, never from the evidence file."""
+    def complete(self, task_id, token, evidence, trees=None, ancestry=None):
+        """Final acceptance. `trees` and `ancestry` come from the CLI's own Git reads, never from the evidence file."""
         validate("completion", evidence)
         with self.store.transaction() as db:
             task = self._owned(db, task_id, token, "complete")
@@ -615,6 +635,48 @@ class Manager:
             identifier = task["issue"]["identifier"]
             queue_comment(db, task_id + ":completion", identifier, "COMPLETION\n" + json.dumps(completion, indent=2))
             queue_status(db, task_id + ":done", identifier, "Done")
+            if not task.get("followup_of"):
+                return None
+            task["followup_closure"] = self._followup_closure(db, task, evidence, ancestry)
+            Store.save(db, task)
+            return {"followup_closure": task["followup_closure"]}
+
+    @staticmethod
+    def _closure_refused(reason):
+        return {"closed": False, "reason": reason}
+
+    def _followup_closure(self, db, task, evidence, ancestry):
+        """Close the escalated issue's goal when its four conditions hold, in the order they are checked."""
+        from . import followup_draft
+        escalated = Store.task(db, task["followup_of"]["task"])
+        if escalated["phase"] != "escalated":
+            return self._closure_refused("Escalated task is no longer escalated")
+        if task["issue"]["base_commit"] != escalated["output_commit"]:
+            return self._closure_refused("Follow-up base is not the escalated output commit")
+        if ancestry is None:
+            return self._closure_refused("Ancestry not read: run complete with --workspace")
+        if (ancestry.get("ancestor") != escalated["output_commit"]
+                or ancestry.get("commit") != task["output_commit"]):
+            return self._closure_refused("Ancestry read is for other commits")
+        if not ancestry.get("descends"):
+            return self._closure_refused("Verified head does not descend from the escalated output commit")
+        block = (escalated.get("followup_draft") or {}).get("block") or {}
+        carried = [criterion for criterion in block.get("acceptance_criteria") or []
+                   if isinstance(criterion, str) and criterion.startswith(followup_draft.CARRY_OVER)]
+        accepted = task["verification"]["acceptance_evidence"]
+        if len(carried) != 1 or not any(item["criterion"] == carried[0] and item["passed"]
+                                        for item in accepted):
+            return self._closure_refused("Carry-over criterion missing from the passing verification")
+        record = {"followup_task": task["id"], "followup_issue": task["issue"]["identifier"],
+                  "accepted_commit": evidence["accepted_commit"], "merged_commit": evidence["merged_commit"],
+                  "pr_url": evidence["pr_url"]}
+        identifier = escalated["issue"]["identifier"]
+        queue_comment(db, escalated["id"] + ":followup:completion", identifier,
+                      "FOLLOW-UP COMPLETED\n" + json.dumps(record, indent=2))
+        queue_status(db, escalated["id"] + ":followup:done", identifier, "Done")
+        escalated["followup_completion"] = dict(record, pr_closed=False)
+        Store.save(db, escalated)  # Its goal is delivered; the phase stays escalated.
+        return {"closed": True}
 
     def draft_followup(self, task_id, token, draft):
         """Enqueue exactly one narrowed follow-up draft for an escalated task; send nothing."""
@@ -676,6 +738,42 @@ class Manager:
             Store.save(db, task)
             return {"task_id": task_id, "draft_key": draft_key, "block": built["block"],
                     "labels": built["payload"]["labels"]}
+
+    def close_escalated_pr(self, task_id, token, app):
+        """Close the escalated task's PR as the App that opened it, once its follow-up completed."""
+        with self.store.transaction() as db:
+            task = self._owned(db, task_id, token, "close_escalated_pr")
+            if not (task.get("followup_closure") or {}).get("closed"):
+                raise ContractError("Follow-up closure did not complete for this task")
+            if not task.get("followup_of"):
+                raise ContractError("Task is not a linked follow-up")
+            escalated = Store.task(db, task["followup_of"]["task"])
+            record, pull_request = escalated.get("followup_completion"), escalated.get("pull_request")
+            if not record or not pull_request:
+                raise ContractError("Escalated task has no follow-up completion or pull request")
+            number, escalated_id = pull_request["number"], escalated["id"]
+        if record.get("pr_closed") is True:
+            return {"closed": True, "already": True}
+        pull = app.pull(number)
+        if pull.get("merged"):
+            raise ContractError("Escalated PR was merged; settle it by hand")
+        marker = "<!-- contract-master:" + escalated_id + ":followup-close -->"
+        body = ("Superseded by follow-up " + record["followup_issue"] + ", merged in " + record["pr_url"]
+                + " (" + record["merged_commit"] + ").\n\n" + marker)
+        comments = app.issue_comments(number)
+        if not any(marker in (comment.get("body") or "") for comment in comments):
+            with self.store.transaction() as db:
+                self.store.authorize(db)
+                app.comment(number, body)
+        if pull["state"] == "open":
+            with self.store.transaction() as db:
+                self.store.authorize(db)
+                app.close_pull(number)
+        with self.store.transaction() as db:
+            escalated = Store.task(db, escalated_id)
+            escalated["followup_completion"]["pr_closed"] = True
+            Store.save(db, escalated)
+        return {"closed": True, "number": number}
 
     def release(self, task_id, token, settlement_evidence):
         if not settlement_evidence:
