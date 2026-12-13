@@ -433,6 +433,16 @@ but cannot send that entry again. Confirmed pre-send outages restore pending.
 Accepted writes with lost acknowledgments reconcile by comment marker/current
 state. No readback proof leaves the item uncertain and blocks later workflow writes.
 
+A `draft_issue` entry creates the follow-up issue `draft-followup` drafted, with the
+labels from its payload (always including `needs-approval`; a payload without that
+label is refused before any write), then relates it to the escalated issue with a
+`related` relation. Idempotency is by the outbox key digest: the description carries
+it as a visible `Contract Master outbox key:` line and the hidden marker, and a retry
+finds the issue by listing the payload project. A failed relation returns the entry
+to pending, and the retry adds only the relation. An interrupted entry whose issue
+exists without the relation stays uncertain; an operator adds the `related` relation
+by hand, then flushes again.
+
 Orca `linear_write_unconfirmed` receipts are preserved as typed error text. Follow
 the returned exact writeId/nextSteps for a bounded replay, or inspect complete
 readback first. Never blind-resend a comment or generate a new key. If no positive
