@@ -65,24 +65,26 @@ How to review:
 Acceptance criteria (use the EXACT text as `criterion`):
 {acceptance_criteria_json}
 
-Findings and severity: every entry in `corrections` is an object with `text` and
-`severity` ("blocking" or "advisory"); a plain string still counts as blocking for
-older records. Always blocking: a failed acceptance criterion; any security,
-secret-handling, permission, file-mode or sandbox finding; and any behaviour bug.
-Advisory: wording, documentation precision, style and optional improvements. When
-unsure, blocking.
+Findings and severity: for a task, every entry in `corrections` is an object with
+`text` and `severity` ("blocking" or "advisory"); a plain string still counts as
+blocking for older records. Always blocking: a failed acceptance criterion; any
+security, secret-handling, permission, file-mode or sandbox finding; and any behaviour
+bug. Advisory: wording, documentation precision, style and optional improvements. When
+unsure, blocking. For a governance PR, every entry in `corrections` stays a plain
+non-empty string (one per defect), and any defect means the verdict is "changes".
 
-Verdict: "pass" only if every criterion passed, every check passed, and there is no
-blocking finding; "pass" with advisory findings is allowed. Any real defect means
-"rework" for tasks or "changes" for governance PRs. Give one concrete finding per
-defect: file, line, behaviour, and the test that should prove it. A style preference
-is not a defect.
+Verdict: for a task, "pass" only if every criterion passed, every check passed, and
+there is no blocking finding; "pass" with advisory findings is allowed. Any real
+defect means "rework" for tasks or "changes" for governance PRs. Give one concrete
+finding per defect: file, line, behaviour, and the test that should prove it. A style
+preference is not a defect.
 
 Return the JSON object as your structured output, with author "{author}" and:
 {identity_fields}
 plus acceptance_evidence (one object per criterion), checks (as given), corrections
-(one finding object per defect, with its severity), and diff_evidence (one string that
-also answers each CodeRabbit comment).
+(one object per defect with `text` and `severity` for a task; one plain string per
+defect for a governance PR), and diff_evidence (one string that also answers each
+CodeRabbit comment).
 ```
 
 ## Identity fields

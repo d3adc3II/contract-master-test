@@ -134,6 +134,39 @@ class VerifySeverityTests(WorkflowFixture):
         self.manager.verify(self.task_id, self.token, recorded, verifier_output=verifier)
         self.assertEqual(self.manager.task(self.task_id)["phase"], "rework")
 
+    def assert_wrong_verifier_binding(self, field, value):
+        self.start(); self.implement()
+        verifier = self.verification()
+        verifier["corrections"] = [self.advisory()]
+        recorded = self.verification()
+        recorded["corrections"] = [self.advisory()]
+        verifier[field] = value
+        with self.assertRaises(ContractError) as caught:
+            self.manager.verify(self.task_id, self.token, recorded, verifier_output=verifier)
+        self.assertIn("Verifier output is for a different verification", str(caught.exception))
+        self.assertEqual(self.manager.task(self.task_id)["phase"], "verifying")
+
+    def test_verifier_output_for_another_task_is_refused(self):
+        self.assert_wrong_verifier_binding("task_id", "task-other")
+
+    def test_verifier_output_for_another_commit_is_refused(self):
+        self.assert_wrong_verifier_binding("reviewed_commit", "c" * 40)
+
+    def test_verifier_output_for_another_plan_is_refused(self):
+        self.assert_wrong_verifier_binding("plan_revision", 2)
+
+    def test_verifier_output_for_another_context_is_refused(self):
+        self.assert_wrong_verifier_binding("context_digest", "d" * 64)
+
+    def test_matching_verifier_output_is_accepted(self):
+        self.start(); self.implement()
+        verifier = self.verification()
+        verifier["corrections"] = [self.advisory()]
+        recorded = self.verification()
+        recorded["corrections"] = [self.advisory()]
+        self.manager.verify(self.task_id, self.token, recorded, verifier_output=verifier)
+        self.assertEqual(self.manager.task(self.task_id)["phase"], "awaiting_review")
+
     def test_lowering_a_blocking_finding_is_refused(self):
         self.start(); self.implement()
         verifier = self.verification()
@@ -207,6 +240,22 @@ class VerifyCliTests(unittest.TestCase):
         self.assertIn("--verifier-output", str(caught.exception))
 
 
+class GovernanceFindingTests(unittest.TestCase):
+    def payload(self, corrections):
+        return {"version": "1.0", "key": "example/repo#1", "author": "antigravity",
+                "head_sha": "a" * 40, "base_sha": "b" * 40, "verdict": "changes",
+                "acceptance_evidence": [{"criterion": "Scope stays bounded", "passed": False,
+                                         "evidence": "diff reviewed"}],
+                "checks": [{"id": "unit", "commit": "a" * 40, "passed": True, "evidence": "suite passed"}],
+                "corrections": corrections, "diff_evidence": "git diff base..head reviewed"}
+
+    def test_governance_corrections_stay_plain_strings(self):
+        validate("governance-verification", self.payload(["Correct the policy wording"]))
+        with self.assertRaises(ContractError):
+            validate("governance-verification",
+                     self.payload([{"text": "Correct the policy wording", "severity": "blocking"}]))
+
+
 class SeverityDocsTests(unittest.TestCase):
     def read(self, path):
         return " ".join((ROOT / path).read_text().split())
@@ -232,6 +281,12 @@ class SeverityDocsTests(unittest.TestCase):
         skill = self.read(".claude/skills/cm-completion/SKILL.md")
         for phrase in ("advisory findings", "never create issues from them"):
             self.assertIn(phrase, skill)
+
+    def test_governance_corrections_stay_plain_strings_in_the_shared_prompt(self):
+        prompt = (ROOT / "docs/operations/verifier-prompt.md").read_text()
+        section = prompt.split("Findings and severity:", 1)[1].split("Verdict:", 1)[0]
+        self.assertIn("governance", section)
+        self.assertIn("plain", section)
 
 
 if __name__ == "__main__":

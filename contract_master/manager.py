@@ -434,6 +434,9 @@ class Manager:
             if len(criteria) != len(set(criteria)) or set(criteria) != set(task["issue"]["acceptance_criteria"]):
                 raise ContractError("Every acceptance criterion needs independent evidence")
             if verifier_output is not None:
+                for field in ("task_id", "reviewed_commit", "plan_revision", "context_digest"):
+                    if verifier_output[field] != result[field]:
+                        raise ContractError("Verifier output is for a different verification")
                 self._same_findings(result["corrections"], verifier_output["corrections"])
             corrections = [finding for finding in result["corrections"] if is_correction(finding)]
             advisory = [finding for finding in result["corrections"] if not is_correction(finding)]
