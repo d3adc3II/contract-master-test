@@ -434,17 +434,19 @@ Accepted writes with lost acknowledgments reconcile by comment marker/current
 state. No readback proof leaves the item uncertain and blocks later workflow writes.
 
 A `draft_issue` entry creates the follow-up issue `draft-followup` drafted, with the
-labels from its payload (always including `needs-approval`; a payload without that
-label is refused before any write), then relates it to the escalated issue with a
-`related` relation. Idempotency is by the outbox key digest: the description carries
-it as a visible `Contract Master outbox key:` line and the hidden marker, and a retry
-finds the issue by listing the payload project. If the lease is lost before the
-relation write, the entry returns to pending and the retry adds only the relation. A
-failed or unconfirmed relation write keeps the entry uncertain with the provider's
-error receipt, as does an interrupted entry whose issue exists without the relation:
-the next flush delivers it once the relation is visible; otherwise an operator
-follows the receipt's `writeId`/`nextSteps` or adds the `related` relation by hand,
-then flushes again.
+labels from its payload (always including `needs-approval`; a payload without that label
+is refused before any write), then relates it to the escalated issue with a `related`
+relation. Idempotency is by the outbox key digest: the description carries it as a
+visible `Contract Master outbox key:` line and the hidden marker, and a retry finds the
+issue by listing the payload project. If the lease is lost before the relation write,
+nothing is written: the reset to pending fails the same lease check, so the entry stays
+`sending` and the flush returns a not-sent recovery receipt. After `recover-not-sent`
+under a valid lease ([Recovery](coordinator-phases.md#recovery)), the retry finds the
+issue by its marker and adds only the relation. A failed or unconfirmed relation write
+keeps the entry uncertain with the provider's error receipt, as does an interrupted
+entry whose issue exists without the relation: the next flush delivers it once the
+relation is visible; otherwise an operator follows the receipt's `writeId`/`nextSteps`
+or adds the `related` relation by hand, then flushes again.
 
 Orca `linear_write_unconfirmed` receipts are preserved as typed error text. Follow
 the returned exact writeId/nextSteps for a bounded replay, or inspect complete
