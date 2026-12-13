@@ -199,8 +199,33 @@
     "corrections": {
       "type": "array",
       "items": {
-        "type": "string",
-        "minLength": 1
+        "oneOf": [
+          {
+            "type": "string",
+            "minLength": 1
+          },
+          {
+            "type": "object",
+            "properties": {
+              "text": {
+                "type": "string",
+                "minLength": 1
+              },
+              "severity": {
+                "enum": [
+                  "blocking",
+                  "advisory"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "text",
+              "severity"
+            ],
+            "additionalProperties": false
+          }
+        ]
       }
     },
     "execution_policy_digest": {

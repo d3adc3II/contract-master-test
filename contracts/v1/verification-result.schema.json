@@ -97,8 +97,33 @@
     "corrections": {
       "type": "array",
       "items": {
-        "type": "string",
-        "minLength": 1
+        "oneOf": [
+          {
+            "type": "string",
+            "minLength": 1
+          },
+          {
+            "type": "object",
+            "properties": {
+              "text": {
+                "type": "string",
+                "minLength": 1
+              },
+              "severity": {
+                "enum": [
+                  "blocking",
+                  "advisory"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "text",
+              "severity"
+            ],
+            "additionalProperties": false
+          }
+        ]
       },
       "minItems": 0,
       "uniqueItems": true

@@ -58,22 +58,31 @@ How to review:
 5. Check that new tests exercise the real code path and would fail on the defect
    they claim to cover.
 6. For each CodeRabbit comment, decide whether it is a real defect in this change.
-   A real one becomes a correction; otherwise say why not in `diff_evidence`.
+   A real one becomes a blocking finding; otherwise say why not in `diff_evidence`.
 7. Stay within the allowed scope. You may run small read-only commands (grep, a
    short script, a single test file) to confirm a suspicion.
 
 Acceptance criteria (use the EXACT text as `criterion`):
 {acceptance_criteria_json}
 
-Verdict: "pass" only if every criterion passed, every check passed, and you found no
-defect. Any real defect means "rework" for tasks or "changes" for governance PRs.
-Give one concrete correction per defect: file, line, behaviour, and the test that
-should prove it. A style preference is not a defect.
+Findings and severity: every entry in `corrections` is an object with `text` and
+`severity` ("blocking" or "advisory"); a plain string still counts as blocking for
+older records. Always blocking: a failed acceptance criterion; any security,
+secret-handling, permission, file-mode or sandbox finding; and any behaviour bug.
+Advisory: wording, documentation precision, style and optional improvements. When
+unsure, blocking.
+
+Verdict: "pass" only if every criterion passed, every check passed, and there is no
+blocking finding; "pass" with advisory findings is allowed. Any real defect means
+"rework" for tasks or "changes" for governance PRs. Give one concrete finding per
+defect: file, line, behaviour, and the test that should prove it. A style preference
+is not a defect.
 
 Return the JSON object as your structured output, with author "{author}" and:
 {identity_fields}
-plus acceptance_evidence (one object per criterion), checks (as given), corrections,
-and diff_evidence (one string that also answers each CodeRabbit comment).
+plus acceptance_evidence (one object per criterion), checks (as given), corrections
+(one finding object per defect, with its severity), and diff_evidence (one string that
+also answers each CodeRabbit comment).
 ```
 
 ## Identity fields

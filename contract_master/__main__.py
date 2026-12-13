@@ -111,6 +111,10 @@ def parser():
             command.add_argument("--summary", action="store_true")
         if name == "tasks":
             command.add_argument("--issue")
+        if name == "verify":
+            # The verifier's own output, so the record can only raise a finding (D3S-202).
+            # Enforced in run(): the generated command sheet must keep its size cap.
+            command.add_argument("--verifier-output")
         if name in ("complete", "review-confirm"):
             # A checkout holding both commits: the manager compares their trees itself (D3S-198).
             command.add_argument("--workspace")
@@ -138,6 +142,10 @@ def run(args):
             return lease.renew(args.lease, args.minutes)
         return lease.end(args.lease) if command == "turn-end" else lease.check()
     manager = Manager(args.database, registry, lease=getattr(args, "lease", None))
+    if command == "verify":
+        if not args.verifier_output:
+            raise ContractError("verify requires --verifier-output PATH")
+        return manager.verify(args.task, args.token, read(args.file), read(args.verifier_output))
     if command == "complete":
         report = read(args.file)
         return manager.complete(args.task, args.token, report, trees=completion_trees(args, report))

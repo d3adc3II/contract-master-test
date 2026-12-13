@@ -52,6 +52,36 @@ def revision_of(issue):
 REQUIRED_CAPABILITIES = {"read_files", "edit_files", "execute_commands", "git", "structured_results"}
 MERGE_FIELDS = ("accepted_commit", "merged_commit", "reviewer", "merger", "pr_url")
 
+# An advisory finding that mentions one of these still blocks: the verifier or the
+# coordinator may have under-rated a security, secret-handling, permission, file-mode
+# or sandbox finding, and recording must never wave those through.
+BLOCKING_WORDS = ("secret", "token", "credential", "password", "permission", "chmod", "0777",
+                  "world-writable", "sandbox", "injection", "no_log")
+
+
+def finding_text(finding):
+    """A finding's text; a plain string stands for itself (it is always a correction)."""
+    return finding if isinstance(finding, str) else finding["text"]
+
+
+def finding_severity(finding):
+    """A finding's severity; a legacy plain string counts as blocking."""
+    return "blocking" if isinstance(finding, str) else finding["severity"]
+
+
+def is_correction(finding):
+    """True for anything that must cause rework: strings, blocking, or security advisories."""
+    if finding_severity(finding) == "blocking":
+        return True
+    text = finding_text(finding).lower()
+    return any(word in text for word in BLOCKING_WORDS)
+
+
+def normalize_finding(finding):
+    """The envelope form of a finding: an object whose severity the classifier cannot lower."""
+    severity = "blocking" if is_correction(finding) else "advisory"
+    return {"text": finding_text(finding), "severity": severity}
+
 
 def queue_comment(db, key, identifier, body):
     Store.enqueue(db, key, identifier, {"kind": "comment", "body": body})
@@ -345,7 +375,8 @@ class Manager:
                   "phase": task["phase"], "plan_revision": task["plan_revision"], "context": task["context"],
                   "allowed_scope": issue["allowed_scope"], "acceptance_criteria": issue["acceptance_criteria"],
                   "required_checks": issue["required_checks"], "plan": task["plan"], "attempt": task["attempt"],
-                  "corrections": (task.get("verification") or {}).get("corrections", []),
+                  "corrections": [normalize_finding(finding)
+                                  for finding in (task.get("verification") or {}).get("corrections", [])],
                   "execution_policy_digest": task["policy_digest"],
                   "check_commands": [{"id": check_id, "argv": checks[check_id]["argv"],
                                       "timeout_seconds": checks[check_id].get("timeout_seconds", 120)}
@@ -378,8 +409,20 @@ class Manager:
                 queue_status(db, task_id + ":review:" + result["output_commit"], task["issue"]["identifier"],
                              "In Review")
 
-    def verify(self, task_id, token, result):
+    @staticmethod
+    def _same_findings(recorded, verifier):
+        """The record may re-rate findings upward but may not reword, add or drop one."""
+        if sorted(finding_text(f) for f in recorded) != sorted(finding_text(f) for f in verifier):
+            raise ContractError("Recorded findings differ from the verifier output")
+        severities = {finding_text(f): finding_severity(f) for f in verifier}
+        for finding in recorded:
+            if finding_severity(finding) == "advisory" and severities[finding_text(finding)] == "blocking":
+                raise ContractError("A recorded verdict cannot lower a blocking finding")
+
+    def verify(self, task_id, token, result, verifier_output=None):
         validate("verification-result", result)
+        if verifier_output is not None:
+            validate("verification-result", verifier_output)
         with self.store.transaction() as db:
             task = self._owned(db, task_id, token, "verify")
             self._binding(task, result)
@@ -390,10 +433,22 @@ class Manager:
             criteria = [e["criterion"] for e in evidence]
             if len(criteria) != len(set(criteria)) or set(criteria) != set(task["issue"]["acceptance_criteria"]):
                 raise ContractError("Every acceptance criterion needs independent evidence")
+            if verifier_output is not None:
+                self._same_findings(result["corrections"], verifier_output["corrections"])
+            corrections = [finding for finding in result["corrections"] if is_correction(finding)]
+            advisory = [finding for finding in result["corrections"] if not is_correction(finding)]
             passed = all(e["passed"] for e in evidence) and all(c["passed"] for c in result["checks"])
-            if result["verdict"] == "pass" and (not passed or result["corrections"]):
-                raise ContractError("Passing verdict conflicts with evidence")
-            if result["verdict"] == "rework" and not result["corrections"]:
+            if result["verdict"] == "pass":
+                if not passed or corrections:
+                    raise ContractError("Passing verdict conflicts with evidence")
+            elif not passed:
+                if not result["corrections"]:
+                    raise ContractError("Rework needs actionable corrections")
+            elif corrections:
+                pass
+            elif advisory:
+                raise ContractError("Advisory findings do not need rework")
+            else:
                 raise ContractError("Rework needs actionable corrections")
             task["verification"] = result
             if result["verdict"] == "pass":

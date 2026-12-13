@@ -94,13 +94,17 @@ and planning the new revision. One active revision per issue is enforced in SQLi
    scope, acceptance, check IDs, bundle reference and prior corrections.
 3. **verifying:** collect DeepSeek's result; the manager runs the registry checks at
    the exact output commit (`inspect-checkout`) and Antigravity independently reads
-   the actual diff and judges each criterion. Implementation
+   the actual diff and judges each criterion. Every verifier finding carries a
+   severity: a string or a `blocking` finding is a correction, an `advisory` finding
+   is not, and only corrections cause rework. Implementation
    check completion moves Linear to In Review; failed checks remain in verification
    until the verifier records actionable rework. In Review does not mean accepted. Once an
    output commit exists, `open-pr` pushes it to the `task/…` branch and opens the PR
    as the PR-opening App (`d3hl-orca`) with `Related to <issue>`; never as the Codex App,
    because an App cannot approve its own PR.
-4. **rework:** send concrete file/behavior/test corrections to DeepSeek. Two total
+4. **rework:** send the blocking corrections, with concrete file/behavior/test
+   changes, to DeepSeek. Advisory findings never trigger rework; they are recorded
+   and go into the final acceptance comment. Two total
    implementation attempts, including the initial attempt. A second unresolved
    verification escalates to a human. Never reset the counter by creating a new
    task for the same revision.
