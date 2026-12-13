@@ -349,6 +349,10 @@ class SeverityDocsTests(unittest.TestCase):
                        "run the verifier again", "escalate"):
             self.assertIn(phrase, phases_lower)
         self.assertIn("only if its text names that failed criterion or check", workflow)
+        for phrase in ("never raises a finding to make it pass",
+                       "does not raise an unrelated one",
+                       "reruns the verifier for corrected output"):
+            self.assertIn(phrase, workflow)
 
         skill = self.read(".claude/skills/cm-completion/SKILL.md")
         for phrase in ("advisory findings", "never create issues from them"):
