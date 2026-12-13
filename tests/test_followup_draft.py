@@ -7,7 +7,7 @@ from contract_master import followup_draft
 from contract_master.contracts import ContractError, ROOT, validate
 from contract_master.store import Store
 
-from support import B, WorkflowFixture
+from support import A, B, FakeApp, WorkflowFixture
 
 CARRY = followup_draft.CARRY_OVER
 CORRECTION_1 = "Add missing empty-token rejection in src/parser.py"
@@ -44,11 +44,12 @@ class FollowupFixture(WorkflowFixture):
                     [CORRECTION_1, CORRECTION_2])
         self.assertEqual(self.manager.task(self.task_id)["phase"], "escalated")
 
-    def record_pull_request(self):
+    def record_pull_request(self, commit=None):
         with self.manager.store.transaction() as db:
             task = Store.task(db, self.task_id)
             task["pull_request"] = {"number": 7, "url": "https://github.com/example/repo/pull/7",
-                                    "opened_by": "coordinator"}
+                                    "opened_by": "coordinator",
+                                    "commit": task["output_commit"] if commit is None else commit}
             Store.save(db, task)
 
     def escalated_with_pull_request(self):
@@ -165,7 +166,22 @@ class DraftRefusalTests(FollowupFixture):
 
     def test_an_escalated_task_without_a_pull_request_is_refused(self):
         self.escalate()
-        self.assert_refused("Escalated task has no recorded pull request", self.draft())
+        self.assert_refused("Escalated output commit is not published on its pull request", self.draft())
+
+    def test_a_pull_request_at_another_commit_is_refused(self):
+        self.escalate()
+        # The attempt-1 commit was published; attempt 2 recorded B without pushing it.
+        self.record_pull_request(commit=A)
+        self.assert_refused("Escalated output commit is not published on its pull request", self.draft())
+
+    def test_a_pull_request_without_a_recorded_commit_is_refused(self):
+        self.escalate()
+        with self.manager.store.transaction() as db:
+            task = Store.task(db, self.task_id)
+            task["pull_request"] = {"number": 7, "url": "https://github.com/example/repo/pull/7",
+                                    "opened_by": "coordinator"}
+            Store.save(db, task)
+        self.assert_refused("Escalated output commit is not published on its pull request", self.draft())
 
     def test_a_scope_outside_the_escalated_scope_is_refused(self):
         self.escalated_with_pull_request()
@@ -209,6 +225,31 @@ class DraftRefusalTests(FollowupFixture):
         description = ("Readable text\n\n```contract-master\n"
                        + json.dumps({"repo_id": "example/repo"}) + "\n```\n")
         self.assert_refused("Built follow-up block is invalid", self.draft(description=description))
+
+
+class PublishedCommitTests(FollowupFixture):
+    def test_open_pr_records_the_published_output_commit(self):
+        self.start()
+        self.implement()
+        output_commit = self.manager.task(self.task_id)["output_commit"]
+        record = self.manager.open_pr(self.task_id, self.token, FakeApp())
+        self.assertEqual(record["commit"], output_commit)
+        self.assertEqual(self.manager.task(self.task_id)["pull_request"]["commit"], output_commit)
+
+
+class NoRepoLabelTests(FollowupFixture):
+    def setUp(self):
+        super().setUp()
+        self.registry["repositories"]["example/repo"].pop("linear_label", None)
+        self.issue.pop("repo_labels", None)
+
+    def test_a_draft_without_repo_labels_gets_only_the_approval_label(self):
+        self.escalated_with_pull_request()
+        result = self.manager.draft_followup(self.task_id, self.token, self.draft())
+        self.assertEqual(result["labels"], ["needs-approval"])
+        payload = [json.loads(row["payload"]) for row in self.outbox_rows()
+                   if json.loads(row["payload"])["kind"] == "draft_issue"]
+        self.assertEqual(payload[0]["labels"], ["needs-approval"])
 
 
 class DraftSchemaTests(unittest.TestCase):

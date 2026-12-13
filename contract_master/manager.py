@@ -503,7 +503,8 @@ class Manager:
         pull = app.pull(pull["number"])
         if pull["head"]["sha"] != commit:
             raise ContractError("PR head differs from output commit")
-        record = {"number": pull["number"], "url": pull["html_url"], "opened_by": pull["user"]["login"]}
+        record = {"number": pull["number"], "url": pull["html_url"], "opened_by": pull["user"]["login"],
+                  "commit": commit}
         with self.store.transaction() as db:
             current = self._owned(db, task_id, token, "open_pr")
             if current["output_commit"] != commit:
@@ -627,9 +628,9 @@ class Manager:
             task = self._owned(db, task_id, token, "draft_followup")
             if draft["task_id"] != task_id:
                 raise ContractError("Draft names another task")
-            if not task.get("pull_request"):
-                raise ContractError("Escalated task has no recorded pull request; "
-                                    "its output commit is not on GitHub")
+            if not task.get("pull_request") or task["pull_request"].get("commit") != task["output_commit"]:
+                raise ContractError("Escalated output commit is not published on its pull request; "
+                                    "run open-pr for it first")
             issue = task["issue"]
             if db.execute("SELECT 1 FROM followups WHERE issue=?", (issue["issue_id"],)).fetchone():
                 raise ContractError("Escalated issue already has a follow-up")
@@ -653,7 +654,7 @@ class Manager:
             built = followup_draft.build(task, draft)
             snapshot = dict(built["block"], issue_id="followup-draft", identifier=issue["identifier"],
                             project_id=issue["project_id"], kind="executable", dependencies=[],
-                            status="open", repo_labels=issue["repo_labels"],
+                            status="open", repo_labels=issue.get("repo_labels", []),
                             updated_at=issue["updated_at"])
             try:
                 validate("issue", snapshot)
