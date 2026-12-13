@@ -71,16 +71,22 @@ It never calls `flush`, `flush-one`, any `--live` path, `open-pr`, `codex-merge`
 ### Precheck (`config/orca-automation.json`)
 
 Append `&& { python3 -m contract_master preflight >/dev/null; test $? -ne 3; }` after
-`turn-check`. Idle means skip. Because a skipped run is not `completed`, the next tick
+`turn-check`, and raise the automation's precheck timeout from 120 to 900 seconds:
+reconcile alone took 420–480 s in 12 turns (2026-12-11 to 12-13), and a precheck that
+times out skips the tick. Idle means skip. Because a skipped run is not `completed`, the next tick
 (every 2 hours, 12:00–20:00 SGT) checks again for free. The live Orca automation is
 updated with the same string after merge, only with the owner's go-ahead, and the
 notes record it.
 
 ### Prompt (`docs/operations/coordinator-prompt.md`)
 
-The first instruction, before any document read: run `doctor` and
-`preflight --hold` in one command. If the result is idle, report one line and stop
-without reading anything else. Otherwise keep the returned lease and work from the
+The first instruction, before any document read: run `doctor`, then start
+`preflight --hold` in the background, writing its JSON to a private file under the
+temp directory, and read that file when it finishes (Bash calls stop at 10 minutes and
+reconcile already takes about 8). If the result is idle, report one line and stop
+without reading anything else: "Idle: nothing for the coordinator; use a chat session
+for anything else." If it reports `lease held`, stop with: "A preflight or turn holds
+the lease; run again in about 10 minutes." Otherwise keep the returned lease and work from the
 returned brief, reconcile summary and review list. Do not rerun `turn-start`,
 `turn-brief`, `reconcile` or the review commands this turn. The Lease and "Brief and
 reconcile" sections then describe that hand-over. Everything after them is unchanged.
@@ -93,9 +99,8 @@ reconcile" sections then describe that hand-over. Everything after them is uncha
   turn does. A failed read is a crash or a `retry`, so it launches Claude (safe, but
   saves nothing). Check this once on ntnsg-rh3 before changing the live precheck.
 - If Orca times out or kills the precheck, the tick is skipped, not launched. Measure
-  preflight's wall time on the host. If it comes close to any Orca precheck limit,
-  stop and report instead of shipping the precheck half (the prompt half still
-  stands).
+  preflight's wall time on the host; if it nears 900 s, stop and report before
+  changing the live precheck.
 - When the precheck finds work, Claude's own `preflight --hold` reconciles again.
   That costs time, not tokens, and keeps the two paths identical.
 - `tests/test_docs.py` pinned strings stay in the core prompt (≤ 7,500 characters).
@@ -113,6 +118,18 @@ reconcile" sections then describe that hand-over. Everything after them is uncha
 - `test_docs`: the prompt names `preflight --hold` before any document read; the
   precheck contains the `test $? -ne 3` form.
 - Run `python3 -m unittest discover -s tests -v`.
+
+## Settled in review (owner, 2026-12-13)
+
+1. Precheck timeout 900 s; keep the precheck half (C), because idle ticks then do not
+   count as the day's completed run and every 2-hour tick checks for free.
+2. Reconcile's 7–8 minutes is out of scope; tracked as a Beads bug.
+3. Inside a turn, preflight runs in the background and writes its result to a file.
+4. `--hold` hands the lease and outputs to the turn; no second reconcile in a turn.
+5. A task blocked on a person counts as work (the full turn runs).
+6. A manual run whose reason the manager cannot see stops as idle, with the line above.
+7. The precheck's once-a-day rule stays unchanged.
+8. A manual run during a scheduled preflight stops with the `lease held` line.
 
 ## Left to the builder
 
