@@ -161,7 +161,9 @@ every outcome.
 
 ## Phase 3 — `turn-brief`, then preflight idle-skip
 
-Status: item 1 is live (`contract_master/brief.py`). Item 2 is not built (D5).
+Status: item 1 is live (`contract_master/brief.py`). Item 2 is built as
+`preflight` ([preflight idle-skip](preflight-idle-skip.md), D5 reopened by the owner on
+2026-12-13 with option C).
 On 2026-12-09 the live brief was 111 characters: no active task, open governance
 record, outbox entry or spool file. A turn on that state has nothing to do, which is
 the case item 2 would skip.

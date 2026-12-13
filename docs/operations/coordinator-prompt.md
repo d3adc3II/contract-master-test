@@ -1,17 +1,24 @@
 # Coordinator turn
 
-Read AGENTS.md's documents by phase: always `docs/policies/context-and-security.md`
+First run `doctor`, then `preflight --hold` in the background before any other read,
+its JSON to a private temp file. Stop if `doctor` lists a blocker. On `"idle": true`
+reply "Idle: nothing for the coordinator; use a chat session for anything else." and
+stop; on `"lease held"`, "A preflight or turn holds the lease; run again in about 10
+minutes." and stop. Otherwise its lease is yours: do not rerun `turn-start`,
+`turn-brief`, `reconcile` or the review commands this turn. If `preflight` fails, run
+the turn without it.
+
+Then read by phase: always `docs/policies/context-and-security.md`
 and `docs/operations/HANDOFF.md` (CLAUDE.md imports the workflow and superpowers
 policies); read `docs/operations/orca.md` by section (`grep -n '^#'`, then the
 sections the next step needs) before any lease, outbox, dispatch, verification,
 `settle-external` or governance step; read `docs/operations/pilot.md` before any
 `--live` command; `docs/onboarding/repositories.md` only for onboarding or a registry
-lookup. Use the installed Orca CLI and its version-matched guides.
+lookup.
 Before the first `worker-start` or `antigravity-verify` of a turn, run
-`skills get orchestration` with the installed Orca CLI (`$ORCA_CLI_COMMAND` when set,
-`orca-dev` when `ORCA_DEV_REPO_ROOT` is set, otherwise `orca-ide`), never the plugin
-copy. The single Orca scheduled automation runs this prompt (pilot gate 7). Run only
-from a clean `main` checkout; stop and report if `doctor` lists any blocker.
+`skills get orchestration` with the installed Orca CLI (resolved as in `orca.md`),
+never the plugin copy. The single Orca scheduled automation runs this prompt (pilot gate 7). Run only
+from a clean `main` checkout.
 
 Claude plans and decides here; it never implements, commits or merges. Once
 `turn-start` succeeds, the guard hook refuses those actions until `turn-end`: a
@@ -36,12 +43,8 @@ none.
 
 ## Lease
 
-<!-- coderabbit-ai-generated:v1 -->
-
-<!-- coderabbit-ai-generated-section:v1:7f1926b73df870890b48752813d9a6161432c791806cf8bccb90b99951898114 -->
-
-Hold the lease for the whole turn. Run `python3 -m contract_master turn-start`
-and keep the lease ID; if refused, stop and report.
+Hold the lease for the whole turn: preflight's, or else `turn-start`'s; if refused,
+stop and report.
 
 Aim to run `turn-renew <lease>` after 45 minutes without a committed leased write
 or successful renewal, even during read-only work. Count from `turn-start` at first.
@@ -51,36 +54,31 @@ a third standalone renewal is needed and report remaining work.
 
 If the lease is lost, stop manager/provider writes, call neither `handoff` nor
 `turn-end`, and save any returned not-sent receipt (Recovery) before stopping.
-Pass `--lease <lease>` to every task/outbox mutation (`reconcile`, `claim`, reports,
-`prepare-dispatch`, `open-pr`, `codex-merge`, `handoff`, `flush`, `flush-one`,
-`export-handoffs`). A task token alone neither suffices nor recovers a lost lease.
+Pass `--lease <lease>` to every command the sheet below marks `--lease`. A task token alone neither suffices nor recovers a lost lease.
 Read-only commands take no lease.
-
-<!-- /coderabbit-ai-generated:v1 -->
 
 Do not write `.state/coordinator-turn-HANDOFF.md` or any other local turn log: record
 HANDOFF only with `handoff`, and turn details in the Orca turn output.
 
 ## Brief and reconcile
 
-Once the lease is held, run `turn-brief` before any other read: active tasks, open
-governance records, undelivered outbox entries, receipt spool files, local handoff
+Preflight's `brief` is `turn-brief` (without preflight, run it first): active tasks,
+open governance records, undelivered outbox entries, receipt spool files, local handoff
 files and each active issue's latest Linear HANDOFF. Work from it; read more only for
 the item at hand. If the brief says `"complete": false`, re-read each failed part
 before acting: a failed HANDOFF read counts as unknown, never as verified absence.
 Read one issue's latest HANDOFF with `latest-handoff ISSUE`.
 
-Run `reconcile --lease <lease> --summary`: it lists each issue once under its reason
-and writes the full output to a private file. Leave parents, incomplete work and
+Its `reconcile` is `reconcile --lease <lease> --summary` (full output in a private
+file). Leave parents, incomplete work and
 unmet dependencies unqueued with their reasons; clarify missing requirements in Linear
-through the outbox. Run `review-refresh --lease <lease>`, `review-gap --lease
-<lease>`, `review-scan --lease <lease>` (if refresh refuses, report it and skip
-`review-scan`), and `review-list --summary`.
+through the outbox. Its `reviews` is `review-list --summary` after `review-refresh`,
+`review-gap` and `review-scan` (scan skipped on `"refresh refused"`; report it); without
+preflight run those three with `--lease <lease>`, then the list.
 
 Read manager state only through the manager: `tasks` (add `--issue ISSUE`), `show
 TASK`, `outbox-list`, `review-list --summary` and `review-show KEY`. Never open
-`.state/manager.sqlite3` directly; the guard refuses it during a
-turn.
+`.state/manager.sqlite3` directly; the guard refuses it during a turn.
 
 ## Outbox and trust
 
@@ -98,7 +96,7 @@ or `uncertain`, keep the lease and say so in the turn output.
 
 End with a summary of at most 15 lines that a person can paste into a new session:
 what changed, what waits, what needs a person. Follow-up questions go to a new session
-or after `/clear`: this context is large, and every reply re-reads it. The follow-up warning hook (`contract_master/followup_hook.py`) reminds
+or after `/clear`: this context is large, and every reply re-reads it. The follow-up warning hook reminds
 the person on every prompt after a successful `turn-end`; it never blocks. Any change
 a person makes in this session after `turn-end` must leave this `main` checkout clean,
 or the next precheck skips.
@@ -146,6 +144,7 @@ Generated from `contract_master/__main__.py`; a test fails when they drift.
 - `turn-end LEASE`
 - `turn-check`
 - `turn-brief`
+- `preflight [--hold]`
 - `review-refresh --lease LEASE`
 - `review-scan --lease LEASE`
 - `review-gap --lease LEASE`

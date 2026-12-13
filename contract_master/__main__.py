@@ -292,7 +292,8 @@ def syntax_sheet():
     """Markdown command sheet for the coordinator prompt, generated from COMMANDS and LEASE_COMMANDS."""
     options = {"reconcile": " [--summary]", "review-list": " [--summary]", "tasks": " [--issue ISSUE]",
                "complete": " [--workspace DIR]", "review-confirm": " [--workspace DIR]",
-               "turn-start": " [--minutes N]", "preflight": " [--hold]", "turn-renew": " [--minutes N]", "bundle": " [--destination DIR]"}
+               "turn-start": " [--minutes N]", "turn-renew": " [--minutes N]", "bundle": " [--destination DIR]",
+               "preflight": " [--hold]"}
     lines = []
     for name, positionals in COMMANDS.items():
         words = [name, *(argument.upper() for argument in positionals)]
