@@ -96,6 +96,10 @@ class OutboxFixture(WorkflowFixture):
         with self.manager.store.transaction(write=False) as db:
             return db.execute("SELECT status FROM outbox ORDER BY sequence").fetchone()[0]
 
+    def receipt(self):
+        with self.manager.store.transaction(write=False) as db:
+            return db.execute("SELECT receipt FROM outbox ORDER BY sequence").fetchone()[0]
+
     def interrupted(self, key, issue, value):
         outbox = Outbox(self.manager.store)
         outbox.enqueue(key, issue, value)
@@ -138,20 +142,67 @@ class DraftIssueSendTests(OutboxFixture):
         self.assertEqual(self.status(), "delivered")
         self.assertEqual(len(orca.creates()), 1)
 
-    def test_failed_relation_returns_to_pending_and_retry_only_adds_it(self):
+    def test_ambiguous_relation_write_stays_uncertain_with_receipt(self):
         orca = FakeDraftOrca()
-        orca.fail["relation"] = ProviderError("relation unavailable")
+        orca.fail["relation"] = ProviderError(json.dumps({
+            "code": "linear_write_unconfirmed",
+            "data": {"writeId": "w-1", "nextSteps": ["orca linear issue X --json"]}}))
+        outbox = Outbox(self.manager.store)
+        outbox.enqueue("task-1:followup:draft", "TEST-1", payload())
+
+        self.assertEqual(outbox.flush_one(LinearTransport(orca, "ws")), "uncertain")
+        self.assertEqual(self.status(), "sending")
+        receipt = self.receipt()
+        self.assertIn("linear_write_unconfirmed", receipt or "")
+        self.assertIn("w-1", receipt or "")
+        self.assertEqual(len(orca.creates()), 1)
+
+        # Still absent: the next flush stays uncertain and writes nothing.
+        self.assertEqual(outbox.flush_one(LinearTransport(orca, "ws")), "uncertain")
+        self.assertEqual(self.status(), "sending")
+        self.assertEqual(len(orca.creates()), 1)
+        self.assertEqual(len(orca.relations_calls()), 1)
+
+        # Relation now visible: the next flush delivers through lookup with no write.
+        orca.relations[IDENTIFIER].append(
+            {"type": "related", "relatedIssue": {"identifier": "TEST-1"}})
+        self.assertEqual(outbox.flush_one(LinearTransport(orca, "ws")), "delivered")
+        self.assertEqual(self.status(), "delivered")
+        self.assertEqual(len(orca.creates()), 1)
+        self.assertEqual(len(orca.relations_calls()), 1)
+
+    def test_lease_lost_before_relation_returns_to_pending_and_retry_only_adds_it(self):
+        orca = FakeDraftOrca()
+        armed = {"lost": False}
+        original_call = orca.call
+
+        def call(*argv, body=None):
+            result = original_call(*argv, body=body)
+            if argv[:2] == ("linear", "create"):
+                armed["lost"] = True
+            return result
+
+        orca.call = call
+
+        def authorize(db):
+            if armed["lost"]:
+                armed["lost"] = False
+                raise BeforeSendError("turn lease lost before provider mutation")
+
+        self.manager.store.authorize = authorize
         outbox = Outbox(self.manager.store)
         outbox.enqueue("task-1:followup:draft", "TEST-1", payload())
 
         self.assertEqual(outbox.flush_one(LinearTransport(orca, "ws")), "offline")
         self.assertEqual(self.status(), "pending")
         self.assertEqual(len(orca.creates()), 1)
+        self.assertEqual(orca.relations_calls(), [])
 
         self.assertEqual(outbox.flush_one(LinearTransport(orca, "ws")), "delivered")
         self.assertEqual(self.status(), "delivered")
         self.assertEqual(len(orca.creates()), 1)
-        self.assertEqual(len(orca.relations_calls()), 2)
+        self.assertEqual(len(orca.relations_calls()), 1)
+        self.assertEqual(orca.relations_calls()[0][0][3], IDENTIFIER)
 
     def test_existing_issue_without_relation_stays_uncertain_and_is_read_only(self):
         orca = FakeDraftOrca()

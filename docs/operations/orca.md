@@ -438,10 +438,13 @@ labels from its payload (always including `needs-approval`; a payload without th
 label is refused before any write), then relates it to the escalated issue with a
 `related` relation. Idempotency is by the outbox key digest: the description carries
 it as a visible `Contract Master outbox key:` line and the hidden marker, and a retry
-finds the issue by listing the payload project. A failed relation returns the entry
-to pending, and the retry adds only the relation. An interrupted entry whose issue
-exists without the relation stays uncertain; an operator adds the `related` relation
-by hand, then flushes again.
+finds the issue by listing the payload project. If the lease is lost before the
+relation write, the entry returns to pending and the retry adds only the relation. A
+failed or unconfirmed relation write keeps the entry uncertain with the provider's
+error receipt, as does an interrupted entry whose issue exists without the relation:
+the next flush delivers it once the relation is visible; otherwise an operator
+follows the receipt's `writeId`/`nextSteps` or adds the `related` relation by hand,
+then flushes again.
 
 Orca `linear_write_unconfirmed` receipts are preserved as typed error text. Follow
 the returned exact writeId/nextSteps for a bounded replay, or inspect complete

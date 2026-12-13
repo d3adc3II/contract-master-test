@@ -347,11 +347,8 @@ class LinearTransport:
             issue_id, identifier = found["issue"]["id"], found["issue"]["identifier"]
         if authorize is not None:
             authorize()
-        try:
-            self.orca.call("linear", "relation", "add", identifier, "--related", payload["related"],
-                           "--type", "related", "--workspace", self.workspace)
-        except Exception as exc:
-            raise BeforeSendError("Follow-up issue " + identifier + " exists; relation not added yet") from exc
+        self.orca.call("linear", "relation", "add", identifier, "--related", payload["related"],
+                       "--type", "related", "--workspace", self.workspace)
         return {"issue_id": issue_id, "identifier": identifier, "related": True}
 
     def send(self, entry, authorize=None):
