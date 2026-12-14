@@ -150,8 +150,8 @@ then reuse the verification checks and pass `--workspace` (`cm-completion` step 
 COMPLETE verdict (rows 1-7), then report row 8. On HOLD, do not run it: for a pending
 check alone, record it with `handoff` and check again next turn; escalate any failure.
 
-After `complete` on a linked follow-up task, pass `--workspace` so the manager reads the
-ancestry itself. If the result has `followup_closure.closed: true`, run
+Run `complete` on a linked follow-up task with `--workspace` so the manager reads the
+ancestry itself; without it, `complete` refuses and changes nothing. If the result has `followup_closure.closed: true`, run
 `close-escalated-pr TASK TOKEN --live` before `release`; if `closed: false`, record the
 reason with `handoff`. A brief that lists `pending_closures` means `close-escalated-pr`
 did not finish: run it with the follow-up task's token, and do not `release` the

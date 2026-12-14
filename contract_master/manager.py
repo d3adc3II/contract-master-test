@@ -626,6 +626,9 @@ class Manager:
         validate("completion", evidence)
         with self.store.transaction() as db:
             task = self._owned(db, task_id, token, "complete")
+            if task.get("followup_of") and ancestry is None:
+                # Refuse before anything is saved, so the retry with --workspace can still close the escalated issue.
+                raise ContractError("Linked follow-up: run complete with --workspace so the manager reads ancestry")
             verification = task["verification"]
             verified = bool(verification) and verification["verdict"] == "pass"
             if evidence["task_id"] != task_id or not verified or evidence["accepted_commit"] != task["output_commit"]:

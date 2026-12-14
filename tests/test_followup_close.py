@@ -336,8 +336,19 @@ class ClosureTests(FollowupCloseFixture):
         self.assertEqual(self.manager.task(self.task_id), escalated)
         self.assertEqual(self.manager.task(self.followup_id)["phase"], "done")
 
-    def test_a_missing_ancestry_read_leaves_the_escalated_issue_alone(self):
-        self.assert_refused("Ancestry not read: run complete with --workspace", ancestry=None)
+    def test_a_missing_ancestry_read_is_refused_before_completion_and_can_be_retried(self):
+        self.start_followup()
+        url = self.run_followup(self.head, self.merged)
+        before = self.escalated_rows()
+        with self.assertRaises(ContractError) as caught:
+            self.complete_followup(self.head, self.merged, url, None)
+        self.assertIn("run complete with --workspace", str(caught.exception))
+        self.assertEqual(self.manager.task(self.followup_id)["phase"], "awaiting_review")
+        self.assertEqual(self.escalated_rows(), before)
+
+        result = self.complete_followup(self.head, self.merged, url, self.ancestry(self.head))
+        self.assertEqual(result, {"followup_closure": {"closed": True}})
+        self.assertEqual(self.manager.task(self.followup_id)["phase"], "done")
 
     def test_a_missing_carry_over_criterion_leaves_the_escalated_issue_alone(self):
         self.assert_refused("Carry-over criterion missing from the passing verification",
@@ -422,7 +433,7 @@ class CloseEscalatedPrTests(FollowupCloseFixture):
     def test_an_unclosed_followup_is_refused_before_any_provider_call(self):
         self.start_followup()
         url = self.run_followup(self.head, self.merged)
-        self.complete_followup(self.head, self.merged, url, None)
+        self.complete_followup(self.head, self.merged, url, self.ancestry(self.merged))
         app = CloseApp()
         with self.assertRaises(ContractError) as caught:
             self.manager.close_escalated_pr(self.followup_id, self.followup_token, app)
