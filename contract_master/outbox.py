@@ -54,8 +54,11 @@ class Outbox:
                 except (TypeError, ValueError):
                     saved = None
                 if _is_refusal_receipt(saved):
-                    entry["send_id"] = saved["send_id"]
-                    raise SendNotAttempted(entry, "refused before any write and no issue carries its outbox key now")
+                    absent = getattr(transport, "absent", None)
+                    if callable(absent) and absent(entry):
+                        entry["send_id"] = saved["send_id"]
+                        raise SendNotAttempted(
+                            entry, "refused before any write and a fresh read found no issue with its outbox key")
                 return "uncertain"  # blocks later writes; preserve identity and operator recovery
         else:
             send_started = False

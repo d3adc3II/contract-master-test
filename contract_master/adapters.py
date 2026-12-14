@@ -315,6 +315,15 @@ class LinearTransport:
         receipt, _ = self._lookup(entry)
         return receipt
 
+    def absent(self, entry):
+        """True only when a fresh read finds no issue carrying this draft's outbox key; never writes."""
+        payload = json.loads(entry["payload"])
+        if payload["kind"] != "draft_issue":
+            return False
+        key_digest = digest(entry["key"])
+        return not any(key_digest in (issue.get("description") or "")
+                       for issue in self.orca.project_issues(payload["project"], self.workspace))
+
     @staticmethod
     def _validate_draft(payload):
         """Refuse an unsafe draft before any provider read or write."""

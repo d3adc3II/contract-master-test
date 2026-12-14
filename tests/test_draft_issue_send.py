@@ -282,6 +282,54 @@ class DraftIssueSendTests(OutboxFixture):
         self.assertEqual(orca.creates(), [])
         self.assertEqual(orca.relations_calls(), [])
 
+    def test_duplicate_refusal_with_one_unrelated_survivor_stays_uncertain_without_writes(self):
+        orca, outbox = self.duplicate_draft()
+        self.assertEqual(outbox.flush_one(LinearTransport(orca, "ws")), "uncertain")
+        before = self.receipt()
+        del orca.issues["TEST-101"]
+        del orca.relations["TEST-101"]
+
+        self.assertEqual(outbox.flush_one(LinearTransport(orca, "ws")), "uncertain")
+        self.assertEqual(self.status(), "sending")
+        self.assertEqual(self.receipt(), before)
+        self.assertEqual(orca.creates(), [])
+        self.assertEqual(orca.relations_calls(), [])
+
+        orca.relations["TEST-100"].append(
+            {"type": "related", "relatedIssue": {"identifier": "TEST-1"}})
+        self.assertEqual(outbox.flush_one(LinearTransport(orca, "ws")), "delivered")
+        self.assertEqual(self.status(), "delivered")
+        self.assertEqual(orca.creates(), [])
+        self.assertEqual(orca.relations_calls(), [])
+
+    def test_refusal_receipt_without_absent_method_stays_uncertain(self):
+        class LookupOnlyTransport:
+            def lookup(self, entry):
+                return None
+
+        outbox = Outbox(self.manager.store)
+        value = entry()
+        outbox.enqueue(value["key"], value["issue"], payload())
+        refusal = json.dumps({"send_id": "abc", "error": "duplicate", "type": "RefusedBeforeWrite"})
+        with self.manager.store.transaction() as db:
+            db.execute("UPDATE outbox SET status='sending',receipt=? WHERE key=?", (refusal, value["key"]))
+
+        self.assertEqual(outbox.flush_one(LookupOnlyTransport()), "uncertain")
+        self.assertEqual(self.status(), "sending")
+        self.assertEqual(self.receipt(), refusal)
+
+    def test_absent_is_read_only_and_false_for_other_kinds(self):
+        orca = FakeDraftOrca()
+        transport = LinearTransport(orca, "ws")
+        value = entry()
+
+        self.assertFalse(transport.absent(entry(payload=json.dumps({"kind": "comment", "body": "x"}))))
+        self.assertTrue(transport.absent(value))
+
+        orca.add_issue(IDENTIFIER, "issue\n\n" + digest(value["key"]))
+        self.assertFalse(transport.absent(value))
+        self.assertEqual(orca.calls, [])
+
     def test_recover_not_sent_refuses_ordinary_error_and_foreign_refusal_receipts(self):
         outbox = Outbox(self.manager.store)
         outbox.enqueue("task-1:followup:draft", "TEST-1", payload())

@@ -444,8 +444,10 @@ nothing is written: the reset to pending fails the same lease check, so the entr
 under a valid lease ([Recovery](coordinator-phases.md#recovery)), the retry finds the
 issue by its marker and adds only the relation. An entry refused because two issues
 carry its key digest stays `sending` with a `RefusedBeforeWrite` receipt and no write;
-once a flush finds no issue with that digest, it returns a not-sent recovery receipt,
-and after `recover-not-sent` the next flush creates the issue once. A failed or
+one remaining issue without the relation keeps the entry uncertain, until an operator
+adds the `related` relation by hand and flushes again. Only a flush that finds no issue
+with the digest returns a not-sent recovery receipt, and after `recover-not-sent` the
+next flush creates the issue once. A failed or
 unconfirmed relation write keeps the entry uncertain with the provider's error
 receipt, as does an interrupted entry whose issue exists without the relation: the
 next flush delivers it once the relation is visible; otherwise an operator follows
