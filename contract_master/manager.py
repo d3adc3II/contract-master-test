@@ -282,9 +282,13 @@ class Manager:
         workspace = os.path.normcase(str(Path(workspace).resolve()))
         with self.store.transaction() as db:
             task = Store.task(db, task_id)
-            if task["phase"] in phases.SETTLED:
-                raise ContractError("Task is settled")
             current = db.execute("SELECT * FROM ownership WHERE task=?", (task_id,)).fetchone()
+            if task["phase"] in phases.SETTLED:
+                # The same owner may recover the token of a done follow-up whose PR closure is pending.
+                if (current and current["owner"] == owner and current["workspace"] == workspace
+                        and self._closure_pending(db, task)):
+                    return current["token"]
+                raise ContractError("Task is settled")
             if current:
                 if current["owner"] == owner and current["workspace"] == workspace:
                     return current["token"]
@@ -297,6 +301,15 @@ class Manager:
             task.update(workspace=workspace, branch=branch)
             Store.save(db, task)
             return token
+
+    @staticmethod
+    def _closure_pending(db, task):
+        if task["phase"] != "done" or not (task.get("followup_closure") or {}).get("closed"):
+            return False
+        escalated = Store.task(db, task["followup_of"]["task"])
+        record = escalated.get("followup_completion") or {}
+        return record.get("followup_task") == task["id"] and record.get("pr_closed") is not True \
+            and not record.get("head_moved")
 
     def _owned(self, db, task_id, token, operation, allow_blocked=False):
         row = db.execute("SELECT * FROM ownership WHERE task=? AND token=?", (task_id, token)).fetchone()
@@ -766,9 +779,13 @@ class Manager:
                 raise ContractError("Escalated task has no follow-up completion or pull request")
             if task["issue"]["repo_id"] != escalated["issue"]["repo_id"]:
                 raise ContractError("Follow-up repository differs from the escalated repository")
-            number, escalated_id = pull_request["number"], escalated["id"]
+            number, escalated_id, expected = pull_request["number"], escalated["id"], escalated["output_commit"]
         if record.get("pr_closed") is True:
             return {"closed": True, "already": True}
+        moved = {"closed": False, "reason": "Escalated PR head moved after escalation; a person decides",
+                 "number": number}
+        if record.get("head_moved"):
+            return dict(moved, head=record["head_moved"])
         pull = app.pull(number)
         if pull.get("merged"):
             # A person merged it: nothing to close or comment. Record it so the closure is no longer pending.
@@ -777,6 +794,16 @@ class Manager:
                 escalated["followup_completion"].update(pr_closed=True, pr_merged=True)
                 Store.save(db, escalated)
             return {"closed": False, "merged": True, "number": number}
+        head = (pull.get("head") or {}).get("sha")
+        if not head:
+            raise ContractError("Escalated PR head is unreadable")
+        if head != expected:
+            # New work on the escalated branch was never shown to be superseded: write nothing.
+            with self.store.transaction() as db:
+                escalated = Store.task(db, escalated_id)
+                escalated["followup_completion"]["head_moved"] = head
+                Store.save(db, escalated)
+            return dict(moved, head=head)
         marker = "<!-- contract-master:" + escalated_id + ":followup-close -->"
         body = ("Superseded by follow-up " + record["followup_issue"] + ", merged in " + record["pr_url"]
                 + " (" + record["merged_commit"] + ").\n\n" + marker)

@@ -36,7 +36,7 @@ none.
 | a queued task, or one in `planning` | Planning |
 | a planned task to start on a worker | Dispatch |
 | an output commit, a task in `verifying`, rework | Verification |
-| a passing verdict, `awaiting_review`, a merged PR | Merge and completion |
+| a passing verdict, `awaiting_review`, a merged PR, `pending_closures` | Merge and completion |
 | a task blocked "Issue is closed" | Settle external |
 | a not-sent receipt, a spool file, lost state | Recovery |
 

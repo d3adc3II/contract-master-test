@@ -97,7 +97,7 @@ An Orca `worker_done` settles one attempt; it is not product acceptance (workflo
    verification holds the escalated draft's carry-over criterion, the manager enqueues
    a completion comment and Done for the escalated issue and records
    `followup_completion`; `close-escalated-pr TASK TOKEN --live` then comments and
-   closes the escalated PR. Otherwise both stay as they are (`closed: false` with the
+   closes the escalated PR if its head is still the escalated output commit. Otherwise both stay as they are (`closed: false` with the
    reason, which goes to HANDOFF). Never close the escalated issue or PR by hand.
 
 9. Any failure stops completion and escalates; do not run `complete` or

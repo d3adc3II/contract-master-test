@@ -155,9 +155,13 @@ ancestry itself; without it, `complete` refuses and changes nothing. If the resu
 `close-escalated-pr TASK TOKEN --live` before `release`; if `closed: false`, record the
 reason with `handoff`. A brief that lists `pending_closures` means `close-escalated-pr`
 did not finish: run it with the follow-up task's token, and do not `release` the
-follow-up task before it succeeds. If a person already merged the escalated PR, it
+follow-up task before it succeeds. A later turn gets that token from `claim` with the
+same owner and workspace; `claim` returns it for a done task only while its closure is
+pending. If a person already merged the escalated PR, it
 writes nothing to GitHub, records the merge and returns `merged: true`; note that in
-`handoff`.
+`handoff`. If the escalated PR's head is no longer the escalated output commit, it
+writes nothing, returns `closed: false` with the reason and drops the closure from
+`pending_closures`: record it with `handoff` for a person, then `release`.
 
 ## Settle external
 
