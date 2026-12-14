@@ -160,10 +160,12 @@ same owner and workspace; `claim` returns it for a done task only while its clos
 pending. If a person already merged the escalated PR, it
 writes nothing to GitHub, records the merge and returns `merged: true`; note that in
 `handoff`. If the escalated PR's head is no longer the escalated output commit, it
-writes nothing, returns `closed: false` with the reason and drops the closure from
-`pending_closures`: record it with `handoff` for a person, then `release`. GitHub's
-close has no head condition, so it reads the PR back after closing; a head that moved
-meanwhile, or a PR open again, gets the same `closed: false` and handling.
+writes nothing and returns `closed: false` with the reason: the PR is left to a
+person. GitHub's close has no head condition, so it reads the PR back after closing; a
+head that moved meanwhile, a PR open again, or a PR open after an earlier attempted
+close is left to a person the same way. A PR left to a person stays so, even for a
+later follow-up. Its `pending_closures` entry carries `left_to_person` until the
+follow-up task is released: record the reason with `handoff`, then `release`.
 
 ## Settle external
 

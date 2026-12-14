@@ -308,8 +308,8 @@ class Manager:
             return False
         escalated = Store.task(db, task["followup_of"]["task"])
         record = escalated.get("followup_completion") or {}
-        return record.get("followup_task") == task["id"] and record.get("pr_closed") is not True \
-            and not record.get("left_to_person")
+        # A hand-off to a person stays recoverable too, so its handoff and release can still run.
+        return record.get("followup_task") == task["id"] and record.get("pr_closed") is not True
 
     def _owned(self, db, task_id, token, operation, allow_blocked=False):
         row = db.execute("SELECT * FROM ownership WHERE task=? AND token=?", (task_id, token)).fetchone()
@@ -700,6 +700,10 @@ class Manager:
         key = escalated["id"] + ":followup:" + task["id"]
         queue_comment(db, key + ":completion", identifier, "FOLLOW-UP COMPLETED\n" + json.dumps(record, indent=2))
         queue_status(db, key + ":done", identifier, "Done")
+        previous = escalated.get("followup_completion") or {}
+        if previous.get("left_to_person"):
+            # A PR once handed to a person stays with the person; automation never retakes it.
+            record["left_to_person"] = previous["left_to_person"]
         escalated["followup_completion"] = dict(record, pr_closed=False)
         Store.save(db, escalated)  # Its goal is delivered; the phase stays escalated.
         return {"closed": True}
@@ -788,6 +792,10 @@ class Manager:
         if pull.get("merged"):
             return self._record_merged(escalated_id, number)
         head = self._pull_head(pull)
+        if record.get("close_attempted") and pull.get("state") != "closed":
+            # A close may already have landed and been reopened by a person: never close again.
+            return self._leave_to_person(escalated_id, number, head,
+                                         "Escalated PR is open after an attempted close; a person decides")
         if head != expected:
             # New work on the escalated branch was never shown to be superseded: write nothing.
             return self._leave_to_person(escalated_id, number, head,
@@ -801,6 +809,11 @@ class Manager:
                 self.store.authorize(db)
                 app.comment(number, body)
         if pull["state"] == "open":
+            with self.store.transaction() as db:
+                self.store.authorize(db)
+                escalated = Store.task(db, escalated_id)
+                escalated["followup_completion"]["close_attempted"] = True
+                Store.save(db, escalated)
             with self.store.transaction() as db:
                 self.store.authorize(db)
                 app.close_pull(number)

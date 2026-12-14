@@ -173,6 +173,10 @@ class FollowupCloseFixture(followup_tests.FollowupFixture):
         self.assertEqual(result, {"followup_closure": {"closed": True}})
         return url
 
+    def pending(self):
+        return brief_module.turn_brief(self.manager.store, {"linear_workspace": "ws"}, None,
+                                       self.root / "no-spool")["pending_closures"]
+
     def escalated_rows(self):
         with self.manager.store.transaction(write=False) as db:
             return [dict(row) for row in db.execute(
@@ -289,6 +293,32 @@ class RevisionTests(FollowupCloseFixture):
                 self.assertIn(self.task_id + ":followup:" + task + suffix, rows)
         self.assertEqual(rows[self.task_id + ":followup:" + second + ":done"]["status"], "pending")
         self.assertEqual(self.manager.task(self.task_id)["followup_completion"]["followup_task"], second)
+
+
+class HandOffKeptTests(FollowupCloseFixture):
+    def test_a_later_completion_keeps_the_hand_off_to_a_person(self):
+        self.close_ready()
+        first, first_token = self.followup_id, self.followup_token
+        moved = self.manager.close_escalated_pr(first, first_token, CloseApp(self.head))
+        self.manager.release(first, first_token, "Orca positively settled the Dispatch")
+        revised = dict(self.followup_issue(self.esc, self.block["acceptance_criteria"]),
+                       goal="Reject empty and whitespace-only tokens in the lexer",
+                       updated_at="2026-12-14T00:00:00.000Z")
+        second = self.manager.intake(revised)["task_id"]
+        token = self.manager.claim(second, "coordinator", self.root / "second", "task/three")
+        self.manager.pin_context(second, token, self.reference)
+        self.manager.record_plan(second, token, dict(self.plan, task_id=second))
+        self.followup_id, self.followup_token = second, token
+        url = self.run_followup(self.head, self.merged)
+        self.assertEqual(self.complete_followup(self.head, self.merged, url, self.ancestry(self.head)),
+                         {"followup_closure": {"closed": True}})
+
+        completion = self.manager.task(self.task_id)["followup_completion"]
+        self.assertEqual(completion["followup_task"], second)
+        self.assertEqual(completion["left_to_person"], {"reason": moved["reason"], "head": self.head})
+        app = CloseApp(self.esc)  # even with the head back at the escalated output commit
+        self.assertEqual(self.manager.close_escalated_pr(second, token, app), moved)
+        self.assertEqual(app.calls, [])
 
 
 class ClosureTests(FollowupCloseFixture):
@@ -453,15 +483,14 @@ class CloseEscalatedPrTests(FollowupCloseFixture):
         completion = self.manager.task(self.task_id)["followup_completion"]
         self.assertFalse(completion["pr_closed"])
         self.assertEqual(completion["left_to_person"], {"reason": refused["reason"], "head": self.head})
-        brief = brief_module.turn_brief(self.manager.store, {"linear_workspace": "ws"}, None,
-                                        self.root / "no-spool")
-        self.assertEqual(brief["pending_closures"], [])
+        self.assertEqual(self.pending()[0]["left_to_person"], refused["reason"])
 
         # A rerun repeats the refusal without asking GitHub again, even if the head came back.
         later = CloseApp(self.esc)
         self.assertEqual(self.manager.close_escalated_pr(self.followup_id, self.followup_token, later), refused)
         self.assertEqual(later.calls, [])
         self.manager.release(self.followup_id, self.followup_token, "Orca positively settled the Dispatch")
+        self.assertEqual(self.pending(), [])
 
     def assert_left_to_person(self, app, reason, head):
         result = self.manager.close_escalated_pr(self.followup_id, self.followup_token, app)
@@ -470,9 +499,7 @@ class CloseEscalatedPrTests(FollowupCloseFixture):
         completion = self.manager.task(self.task_id)["followup_completion"]
         self.assertFalse(completion["pr_closed"])
         self.assertEqual(completion["left_to_person"], {"reason": reason, "head": head})
-        brief = brief_module.turn_brief(self.manager.store, {"linear_workspace": "ws"}, None,
-                                        self.root / "no-spool")
-        self.assertEqual(brief["pending_closures"], [])
+        self.assertEqual(self.pending()[0]["left_to_person"], reason)
 
     def test_a_push_before_the_close_is_read_back_and_left_to_a_person(self):
         self.close_ready()
@@ -485,6 +512,41 @@ class CloseEscalatedPrTests(FollowupCloseFixture):
         app = RacingApp(self.esc, {"state": "open"}, state="closed", comments=[self.marker()])
         self.assert_left_to_person(app, "Escalated PR is open again after the close; a person decides", self.esc)
         self.assertEqual(app.writes, [])
+
+    def test_a_reopen_after_an_interrupted_close_is_not_closed_again(self):
+        self.close_ready()
+        app = CloseApp(self.esc)
+
+        def interrupted(number):
+            app.writes.append(("close", number))
+            app.pull_record["state"] = "closed"
+            raise RuntimeError("connection reset after GitHub accepted the close")
+
+        app.close_pull = interrupted
+        with self.assertRaises(RuntimeError):
+            self.manager.close_escalated_pr(self.followup_id, self.followup_token, app)
+        self.assertTrue(self.manager.task(self.task_id)["followup_completion"]["close_attempted"])
+        app.pull_record["state"] = "open"  # a person reopens it before the retry
+        reason = "Escalated PR is open after an attempted close; a person decides"
+        self.assertEqual(self.manager.close_escalated_pr(self.followup_id, self.followup_token, app),
+                         {"closed": False, "reason": reason, "number": 7, "head": self.esc})
+        self.assertEqual([write[0] for write in app.writes], ["comment", "close"])
+
+    def test_an_attempted_close_that_landed_is_confirmed_on_retry(self):
+        self.close_ready()
+        app = CloseApp(self.esc)
+
+        def interrupted(number):
+            app.writes.append(("close", number))
+            app.pull_record["state"] = "closed"
+            raise RuntimeError("connection reset after GitHub accepted the close")
+
+        app.close_pull = interrupted
+        with self.assertRaises(RuntimeError):
+            self.manager.close_escalated_pr(self.followup_id, self.followup_token, app)
+        self.assertEqual(self.manager.close_escalated_pr(self.followup_id, self.followup_token, app),
+                         {"closed": True, "number": 7})
+        self.assertEqual([write[0] for write in app.writes], ["comment", "close"])
 
     def test_an_unreadable_head_is_refused_without_writes(self):
         self.close_ready()
@@ -581,18 +643,21 @@ class ClosureTokenRecoveryTests(FollowupCloseFixture):
                 self.reclaim(owner, workspace)
             self.assertIn("Task is settled", str(caught.exception))
 
-    def assert_recovery_ended(self, head):
+    def test_a_finished_closure_ends_the_recovery(self):
         self.close_ready()
-        self.manager.close_escalated_pr(self.followup_id, self.followup_token, CloseApp(head))
+        self.manager.close_escalated_pr(self.followup_id, self.followup_token, CloseApp(self.esc))
         with self.assertRaises(ContractError) as caught:
             self.reclaim()
         self.assertIn("Task is settled", str(caught.exception))
 
-    def test_a_finished_closure_ends_the_recovery(self):
-        self.assert_recovery_ended(self.esc)
-
-    def test_a_moved_head_ends_the_recovery(self):
-        self.assert_recovery_ended(self.head)
+    def test_a_hand_off_keeps_the_recovery_until_release(self):
+        self.close_ready()
+        self.manager.close_escalated_pr(self.followup_id, self.followup_token, CloseApp(self.head))
+        self.assertEqual(self.reclaim(), self.followup_token)
+        self.manager.release(self.followup_id, self.reclaim(), "Orca positively settled the Dispatch")
+        with self.assertRaises(ContractError) as caught:
+            self.reclaim()
+        self.assertIn("Task is settled", str(caught.exception))
 
     def test_a_done_followup_without_a_closure_stays_settled(self):
         self.start_followup()
