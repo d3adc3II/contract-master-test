@@ -155,7 +155,9 @@ ancestry itself. If the result has `followup_closure.closed: true`, run
 `close-escalated-pr TASK TOKEN --live` before `release`; if `closed: false`, record the
 reason with `handoff`. A brief that lists `pending_closures` means `close-escalated-pr`
 did not finish: run it with the follow-up task's token, and do not `release` the
-follow-up task before it succeeds.
+follow-up task before it succeeds. If a person already merged the escalated PR, it
+writes nothing to GitHub, records the merge and returns `merged: true`; note that in
+`handoff`.
 
 ## Settle external
 

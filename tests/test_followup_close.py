@@ -247,8 +247,36 @@ class RevisionTests(FollowupCloseFixture):
 
         self.assertEqual(result, {"followup_closure": {"closed": True}})
         keys = {row["key"] for row in self.escalated_rows()}
-        self.assertIn(self.task_id + ":followup:completion", keys)
-        self.assertIn(self.task_id + ":followup:done", keys)
+        self.assertIn(self.task_id + ":followup:" + replacement + ":completion", keys)
+        self.assertIn(self.task_id + ":followup:" + replacement + ":done", keys)
+
+    def test_a_second_completion_after_a_reopen_gets_its_own_updates(self):
+        self.close_ready()
+        first = self.followup_id
+        revised = dict(self.followup_issue(self.esc, self.block["acceptance_criteria"]),
+                       goal="Reject empty and whitespace-only tokens in the lexer",
+                       updated_at="2026-12-14T00:00:00.000Z")
+        outcome = self.manager.intake(revised)
+        self.assertTrue(outcome["queued"])
+        second = outcome["task_id"]
+        self.assertNotEqual(second, first)
+        self.assertEqual(self.manager.task(second)["followup_of"],
+                         {"task": self.task_id, "issue": self.issue["issue_id"]})
+        token = self.manager.claim(second, "coordinator", self.root / "second", "task/three")
+        self.manager.pin_context(second, token, self.reference)
+        self.manager.record_plan(second, token, dict(self.plan, task_id=second))
+        self.followup_id, self.followup_token = second, token
+
+        url = self.run_followup(self.head, self.merged)
+        result = self.complete_followup(self.head, self.merged, url, self.ancestry(self.head))
+
+        self.assertEqual(result, {"followup_closure": {"closed": True}})
+        rows = {row["key"]: row for row in self.escalated_rows()}
+        for task in (first, second):
+            for suffix in (":completion", ":done"):
+                self.assertIn(self.task_id + ":followup:" + task + suffix, rows)
+        self.assertEqual(rows[self.task_id + ":followup:" + second + ":done"]["status"], "pending")
+        self.assertEqual(self.manager.task(self.task_id)["followup_completion"]["followup_task"], second)
 
 
 class ClosureTests(FollowupCloseFixture):
@@ -263,7 +291,8 @@ class ClosureTests(FollowupCloseFixture):
         self.assertEqual(result, {"followup_closure": {"closed": True}})
         new = [row for row in self.escalated_rows() if row["key"] not in {r["key"] for r in before}]
         self.assertEqual({row["key"] for row in new},
-                         {self.task_id + ":followup:completion", self.task_id + ":followup:done"})
+                         {self.task_id + ":followup:" + self.followup_id + ":completion",
+                          self.task_id + ":followup:" + self.followup_id + ":done"})
         payloads = [json.loads(row["payload"]) for row in new]
         self.assertTrue(any(p["kind"] == "comment" and p["body"].startswith("FOLLOW-UP COMPLETED\n")
                             for p in payloads))
@@ -375,14 +404,20 @@ class CloseEscalatedPrTests(FollowupCloseFixture):
         self.assertEqual(app.writes, [])
         self.assertTrue(self.manager.task(self.task_id)["followup_completion"]["pr_closed"])
 
-    def test_a_merged_pull_request_is_refused_without_writes(self):
+    def test_a_merged_pull_request_is_recorded_without_writes_and_clears_the_pending_closure(self):
         self.close_ready()
-        app = CloseApp(merged=True)
-        with self.assertRaises(ContractError) as caught:
-            self.manager.close_escalated_pr(self.followup_id, self.followup_token, app)
-        self.assertIn("Escalated PR was merged; settle it by hand", str(caught.exception))
+        app = CloseApp(state="closed", merged=True)
+        self.assertEqual(self.manager.close_escalated_pr(self.followup_id, self.followup_token, app),
+                         {"closed": False, "merged": True, "number": 7})
         self.assertEqual(app.writes, [])
-        self.assertFalse(self.manager.task(self.task_id)["followup_completion"]["pr_closed"])
+        self.assertEqual(app.calls, [("pull", 7)])
+        completion = self.manager.task(self.task_id)["followup_completion"]
+        self.assertTrue(completion["pr_closed"])
+        self.assertTrue(completion["pr_merged"])
+        brief = brief_module.turn_brief(self.manager.store, {"linear_workspace": "ws"}, None,
+                                        self.root / "no-spool")
+        self.assertEqual(brief["pending_closures"], [])
+        self.manager.release(self.followup_id, self.followup_token, "Orca positively settled the Dispatch")
 
     def test_an_unclosed_followup_is_refused_before_any_provider_call(self):
         self.start_followup()

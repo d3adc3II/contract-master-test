@@ -680,9 +680,10 @@ class Manager:
                   "accepted_commit": evidence["accepted_commit"], "merged_commit": evidence["merged_commit"],
                   "pr_url": evidence["pr_url"]}
         identifier = escalated["issue"]["identifier"]
-        queue_comment(db, escalated["id"] + ":followup:completion", identifier,
-                      "FOLLOW-UP COMPLETED\n" + json.dumps(record, indent=2))
-        queue_status(db, escalated["id"] + ":followup:done", identifier, "Done")
+        # Keyed by the follow-up task too: a later revision's completion must not reuse delivered keys.
+        key = escalated["id"] + ":followup:" + task["id"]
+        queue_comment(db, key + ":completion", identifier, "FOLLOW-UP COMPLETED\n" + json.dumps(record, indent=2))
+        queue_status(db, key + ":done", identifier, "Done")
         escalated["followup_completion"] = dict(record, pr_closed=False)
         Store.save(db, escalated)  # Its goal is delivered; the phase stays escalated.
         return {"closed": True}
@@ -767,7 +768,12 @@ class Manager:
             return {"closed": True, "already": True}
         pull = app.pull(number)
         if pull.get("merged"):
-            raise ContractError("Escalated PR was merged; settle it by hand")
+            # A person merged it: nothing to close or comment. Record it so the closure is no longer pending.
+            with self.store.transaction() as db:
+                escalated = Store.task(db, escalated_id)
+                escalated["followup_completion"].update(pr_closed=True, pr_merged=True)
+                Store.save(db, escalated)
+            return {"closed": False, "merged": True, "number": number}
         marker = "<!-- contract-master:" + escalated_id + ":followup-close -->"
         body = ("Superseded by follow-up " + record["followup_issue"] + ", merged in " + record["pr_url"]
                 + " (" + record["merged_commit"] + ").\n\n" + marker)
