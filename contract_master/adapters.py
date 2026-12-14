@@ -300,7 +300,7 @@ class LinearTransport:
         title = issue.get("title")
         if not isinstance(title, str) or title.strip() != payload["title"].strip():
             return False
-        return any(line.strip() == self.KEY_LINE + key_digest
+        return any(line == self.KEY_LINE + key_digest
                    for line in self._description(issue).splitlines())
 
     def _lookup(self, entry):
@@ -328,6 +328,7 @@ class LinearTransport:
             raise RefusedBeforeWrite("More than one follow-up issue carries outbox key " + key_digest)
         summary = found[0]
         full = self.orca.issue(summary["identifier"], self.workspace)
+        self._description(full["issue"])
         related = any(relation.get("type") == "related"
                       and (relation.get("relatedIssue") or {}).get("identifier") == payload["related"]
                       for relation in full.get("relations") or [])
