@@ -3,7 +3,8 @@ import unittest
 
 from contract_master.adapters import LinearTransport
 from contract_master.contracts import ContractError, ProviderError, ROOT, digest
-from contract_master.outbox import BeforeSendError, Outbox
+from contract_master.outbox import (BeforeSendError, Outbox, RefusedBeforeWrite, SendNotAttempted,
+                                    error_receipt)
 
 from support import WorkflowFixture
 
@@ -108,6 +109,16 @@ class OutboxFixture(WorkflowFixture):
 
 
 class DraftIssueSendTests(OutboxFixture):
+    def duplicate_draft(self):
+        orca = FakeDraftOrca()
+        value = entry()
+        description = "duplicate\n\n" + digest(value["key"])
+        orca.add_issue("TEST-100", description)
+        orca.add_issue("TEST-101", description)
+        outbox = Outbox(self.manager.store)
+        outbox.enqueue(value["key"], value["issue"], payload())
+        return orca, outbox
+
     def test_send_creates_one_labelled_issue_then_relates_it(self):
         orca = FakeDraftOrca()
         transport = LinearTransport(orca, "ws")
@@ -171,7 +182,7 @@ class DraftIssueSendTests(OutboxFixture):
         self.assertEqual(len(orca.creates()), 1)
         self.assertEqual(len(orca.relations_calls()), 1)
 
-    def test_lease_lost_before_relation_returns_to_pending_and_retry_only_adds_it(self):
+    def test_lease_lost_after_create_keeps_entry_sending_and_recovery_only_adds_relation(self):
         orca = FakeDraftOrca()
         armed = {"lost": False}
         original_call = orca.call
@@ -186,23 +197,122 @@ class DraftIssueSendTests(OutboxFixture):
 
         def authorize(db):
             if armed["lost"]:
-                armed["lost"] = False
-                raise BeforeSendError("turn lease lost before provider mutation")
+                raise ContractError("turn lease lost")
 
         self.manager.store.authorize = authorize
         outbox = Outbox(self.manager.store)
         outbox.enqueue("task-1:followup:draft", "TEST-1", payload())
 
-        self.assertEqual(outbox.flush_one(LinearTransport(orca, "ws")), "offline")
-        self.assertEqual(self.status(), "pending")
+        with self.assertRaises(SendNotAttempted) as caught:
+            outbox.flush_one(LinearTransport(orca, "ws"))
+        recovery = caught.exception.recovery
+        self.assertEqual(self.status(), "sending")
         self.assertEqual(len(orca.creates()), 1)
         self.assertEqual(orca.relations_calls(), [])
+        self.assertEqual(json.loads(self.receipt()), {"send_id": recovery["send_id"]})
 
+        with self.assertRaises(ContractError):
+            outbox.recover_not_sent(recovery)
+        self.assertEqual(self.status(), "sending")
+
+        armed["lost"] = False
+        self.assertEqual(outbox.recover_not_sent(recovery), "pending")
+        self.assertEqual(self.status(), "pending")
         self.assertEqual(outbox.flush_one(LinearTransport(orca, "ws")), "delivered")
         self.assertEqual(self.status(), "delivered")
         self.assertEqual(len(orca.creates()), 1)
         self.assertEqual(len(orca.relations_calls()), 1)
         self.assertEqual(orca.relations_calls()[0][0][3], IDENTIFIER)
+
+    def test_duplicate_refusal_keeps_send_id_and_writes_nothing(self):
+        orca, outbox = self.duplicate_draft()
+
+        self.assertEqual(outbox.flush_one(LinearTransport(orca, "ws")), "uncertain")
+        self.assertEqual(self.status(), "sending")
+        saved = json.loads(self.receipt())
+        self.assertEqual(set(saved), {"send_id", "error", "type"})
+        self.assertEqual(saved["type"], "RefusedBeforeWrite")
+        self.assertTrue(saved["send_id"])
+        self.assertEqual(orca.creates(), [])
+        self.assertEqual(orca.relations_calls(), [])
+
+    def test_duplicate_refusal_still_refused_while_both_issues_exist(self):
+        orca, outbox = self.duplicate_draft()
+        self.assertEqual(outbox.flush_one(LinearTransport(orca, "ws")), "uncertain")
+        before = self.receipt()
+
+        with self.assertRaises(RefusedBeforeWrite):
+            outbox.flush_one(LinearTransport(orca, "ws"))
+        self.assertEqual(self.status(), "sending")
+        self.assertEqual(self.receipt(), before)
+        self.assertEqual(orca.creates(), [])
+        self.assertEqual(orca.relations_calls(), [])
+
+    def test_duplicate_refusal_recovers_once_no_issue_carries_the_key(self):
+        orca, outbox = self.duplicate_draft()
+        self.assertEqual(outbox.flush_one(LinearTransport(orca, "ws")), "uncertain")
+        before = self.receipt()
+        saved = json.loads(before)
+        orca.issues.clear()
+        orca.relations.clear()
+
+        with self.assertRaises(SendNotAttempted) as caught:
+            outbox.flush_one(LinearTransport(orca, "ws"))
+        recovery = caught.exception.recovery
+        self.assertEqual(recovery["send_id"], saved["send_id"])
+        self.assertEqual(self.status(), "sending")
+        self.assertEqual(self.receipt(), before)
+        self.assertEqual(outbox.recover_not_sent(recovery), "pending")
+        self.assertEqual(self.status(), "pending")
+        self.assertEqual(outbox.flush_one(LinearTransport(orca, "ws")), "delivered")
+        self.assertEqual(self.status(), "delivered")
+        self.assertEqual(len(orca.creates()), 1)
+        self.assertEqual(len(orca.relations_calls()), 1)
+
+    def test_duplicate_refusal_delivers_the_one_remaining_related_issue_without_create(self):
+        orca, outbox = self.duplicate_draft()
+        self.assertEqual(outbox.flush_one(LinearTransport(orca, "ws")), "uncertain")
+        del orca.issues["TEST-101"]
+        del orca.relations["TEST-101"]
+        orca.relations["TEST-100"].append(
+            {"type": "related", "relatedIssue": {"identifier": "TEST-1"}})
+
+        self.assertEqual(outbox.flush_one(LinearTransport(orca, "ws")), "delivered")
+        self.assertEqual(self.status(), "delivered")
+        self.assertEqual(orca.creates(), [])
+        self.assertEqual(orca.relations_calls(), [])
+
+    def test_recover_not_sent_refuses_ordinary_error_and_foreign_refusal_receipts(self):
+        outbox = Outbox(self.manager.store)
+        outbox.enqueue("task-1:followup:draft", "TEST-1", payload())
+        outbox.enqueue("task-1:followup:other", "TEST-1", payload())
+        with self.manager.store.transaction() as db:
+            ordinary, foreign = db.execute("SELECT sequence,key FROM outbox ORDER BY sequence").fetchall()
+            db.execute("UPDATE outbox SET status='sending',receipt=? WHERE sequence=?",
+                       (error_receipt(ContractError("x")), ordinary["sequence"]))
+            db.execute("UPDATE outbox SET status='sending',receipt=? WHERE sequence=?",
+                       (json.dumps({"send_id": "other", "error": "refused", "type": "RefusedBeforeWrite"}),
+                        foreign["sequence"]))
+
+        with self.assertRaises(ContractError):
+            outbox.recover_not_sent({"key": ordinary["key"], "sequence": ordinary["sequence"], "send_id": "abc"})
+        with self.assertRaises(ContractError):
+            outbox.recover_not_sent({"key": foreign["key"], "sequence": foreign["sequence"], "send_id": "abc"})
+        with self.manager.store.transaction(write=False) as db:
+            statuses = [row[0] for row in db.execute("SELECT status FROM outbox ORDER BY sequence").fetchall()]
+        self.assertEqual(statuses, ["sending", "sending"])
+
+    def test_ordinary_uncertain_draft_with_no_issue_stays_uncertain(self):
+        outbox = Outbox(self.manager.store)
+        value = entry()
+        outbox.enqueue(value["key"], value["issue"], payload())
+        with self.manager.store.transaction() as db:
+            db.execute("UPDATE outbox SET status='sending',receipt=? WHERE key=?",
+                       (json.dumps({"send_id": "abc"}), value["key"]))
+
+        self.assertEqual(outbox.flush_one(LinearTransport(FakeDraftOrca(), "ws")), "uncertain")
+        self.assertEqual(self.status(), "sending")
+        self.assertEqual(json.loads(self.receipt()), {"send_id": "abc"})
 
     def test_existing_issue_without_relation_stays_uncertain_and_is_read_only(self):
         orca = FakeDraftOrca()
@@ -242,9 +352,10 @@ class DraftIssueSendTests(OutboxFixture):
         orca.add_issue("TEST-100", description)
         orca.add_issue("TEST-101", description)
 
-        with self.assertRaises(ContractError) as caught:
+        with self.assertRaises(RefusedBeforeWrite) as caught:
             LinearTransport(orca, "ws").send(value)
 
+        self.assertIsInstance(caught.exception, ContractError)
         self.assertIn("More than one follow-up issue", str(caught.exception))
         self.assertEqual(orca.calls, [])
 
@@ -267,7 +378,7 @@ class DraftIssueDocsTests(unittest.TestCase):
     def test_orca_md_describes_the_draft_issue_kind(self):
         text = " ".join((ROOT / "docs/operations/orca.md").read_text().split())
         for phrase in ("`draft_issue`", "`draft-followup`", "visible", "outbox key digest",
-                       "adds only the relation", "adds the `related` relation by hand"):
+                       "`RefusedBeforeWrite`", "adds only the relation", "adds the `related` relation by hand"):
             self.assertIn(phrase, text)
 
     def test_coordinator_phases_allow_draft_followup(self):

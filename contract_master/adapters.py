@@ -5,7 +5,7 @@ import re
 import subprocess
 from .contracts import ContractError, ProviderError, digest, validate
 from .manager import APPROVAL_LABEL, LABEL_PREFIX, MANUAL_LABEL, OPS_LABEL, validate_registered_issue
-from .outbox import BeforeSendError, Outbox
+from .outbox import BeforeSendError, Outbox, RefusedBeforeWrite
 
 
 class Orca:
@@ -300,7 +300,7 @@ class LinearTransport:
         if not found:
             return None, None
         if len(found) > 1:
-            raise ContractError("More than one follow-up issue carries outbox key " + key_digest)
+            raise RefusedBeforeWrite("More than one follow-up issue carries outbox key " + key_digest)
         summary = found[0]
         full = self.orca.issue(summary["identifier"], self.workspace)
         related = any(relation.get("type") == "related"
