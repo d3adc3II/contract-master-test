@@ -9,6 +9,16 @@ class BeforeSendError(ConnectionError):
     """Transport guarantees the remote write was never attempted."""
 
 
+class RefusedBeforeWrite(ContractError):
+    """The transport refused before any provider write; only a fresh lookup that finds nothing may reset it."""
+
+
+def _is_refusal_receipt(saved):
+    return (isinstance(saved, dict) and set(saved) == {"send_id", "error", "type"}
+            and saved["type"] == "RefusedBeforeWrite" and isinstance(saved["error"], str)
+            and isinstance(saved["send_id"], str) and bool(saved["send_id"]))
+
+
 class SendNotAttempted(ContractError):
     """A trusted coordinator receipt; a current turn must authorize queue recovery."""
 
@@ -39,6 +49,16 @@ class Outbox:
         if entry["status"] != "pending":
             receipt = transport.lookup(entry)
             if receipt is None:
+                try:
+                    saved = json.loads(entry["receipt"])
+                except (TypeError, ValueError):
+                    saved = None
+                if _is_refusal_receipt(saved):
+                    absent = getattr(transport, "absent", None)
+                    if callable(absent) and absent(entry):
+                        entry["send_id"] = saved["send_id"]
+                        raise SendNotAttempted(
+                            entry, "refused before any write and a fresh read found no issue with its outbox key")
                 return "uncertain"  # blocks later writes; preserve identity and operator recovery
         else:
             send_started = False
@@ -64,10 +84,15 @@ class Outbox:
             except Exception as exc:
                 if not send_started:
                     raise SendNotAttempted(entry, str(exc)) from None
+                if isinstance(exc, RefusedBeforeWrite):
+                    refused = json.dumps({"send_id": entry["send_id"], "error": str(exc),
+                                          "type": "RefusedBeforeWrite"})
+                else:
+                    refused = error_receipt(exc)
                 try:
                     with self.store.transaction() as db:
                         db.execute("UPDATE outbox SET receipt=? WHERE sequence=? AND status!='delivered'",
-                                   (error_receipt(exc), entry["sequence"]))
+                                   (refused, entry["sequence"]))
                 except ContractError:
                     # Preserve provider writeId/nextSteps in the CLI error; the reservation stays uncertain.
                     raise exc from None
@@ -90,7 +115,9 @@ class Outbox:
             recovered = {"not_sent": proof["send_id"]}
             if row and row["status"] == "pending" and saved == recovered:
                 return "pending"
-            if not row or row["status"] != "sending" or saved != {"send_id": proof["send_id"]}:
+            not_sent = saved == {"send_id": proof["send_id"]}
+            refused = _is_refusal_receipt(saved) and saved["send_id"] == proof["send_id"]
+            if not row or row["status"] != "sending" or not (not_sent or refused):
                 raise ContractError("Not-sent receipt does not match the current send; preserve readback recovery")
             db.execute("UPDATE outbox SET status='pending',receipt=? WHERE sequence=?",
                        (json.dumps(recovered), proof["sequence"]))
