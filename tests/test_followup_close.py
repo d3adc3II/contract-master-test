@@ -48,6 +48,18 @@ class CloseApp:
         self.pull_record["state"] = "closed"
 
 
+class RacingApp(CloseApp):
+    """GitHub where something changes the PR after the manager's first read."""
+    def __init__(self, head, change, **kwargs):
+        super().__init__(head, **kwargs)
+        self.change = change
+
+    def issue_comments(self, number):
+        comments = super().issue_comments(number)
+        self.pull_record.update(self.change)
+        return comments
+
+
 class FollowupCloseFixture(followup_tests.FollowupFixture):
     """An escalated task at a real commit, its delivered follow-up issue, and a follow-up task."""
 
@@ -440,7 +452,7 @@ class CloseEscalatedPrTests(FollowupCloseFixture):
         self.assertEqual(app.calls, [("pull", 7)])
         completion = self.manager.task(self.task_id)["followup_completion"]
         self.assertFalse(completion["pr_closed"])
-        self.assertEqual(completion["head_moved"], self.head)
+        self.assertEqual(completion["left_to_person"], {"reason": refused["reason"], "head": self.head})
         brief = brief_module.turn_brief(self.manager.store, {"linear_workspace": "ws"}, None,
                                         self.root / "no-spool")
         self.assertEqual(brief["pending_closures"], [])
@@ -451,6 +463,29 @@ class CloseEscalatedPrTests(FollowupCloseFixture):
         self.assertEqual(later.calls, [])
         self.manager.release(self.followup_id, self.followup_token, "Orca positively settled the Dispatch")
 
+    def assert_left_to_person(self, app, reason, head):
+        result = self.manager.close_escalated_pr(self.followup_id, self.followup_token, app)
+        self.assertEqual(result, {"closed": False, "reason": reason, "number": 7, "head": head})
+        self.assertEqual(app.calls[-1], ("pull", 7))
+        completion = self.manager.task(self.task_id)["followup_completion"]
+        self.assertFalse(completion["pr_closed"])
+        self.assertEqual(completion["left_to_person"], {"reason": reason, "head": head})
+        brief = brief_module.turn_brief(self.manager.store, {"linear_workspace": "ws"}, None,
+                                        self.root / "no-spool")
+        self.assertEqual(brief["pending_closures"], [])
+
+    def test_a_push_before_the_close_is_read_back_and_left_to_a_person(self):
+        self.close_ready()
+        app = RacingApp(self.esc, {"head": {"sha": self.head}})
+        self.assert_left_to_person(app, "Escalated PR head moved before the close; a person decides", self.head)
+        self.assertEqual([write[0] for write in app.writes], ["comment", "close"])
+
+    def test_a_reopen_before_the_record_is_read_back_and_left_to_a_person(self):
+        self.close_ready()
+        app = RacingApp(self.esc, {"state": "open"}, state="closed", comments=[self.marker()])
+        self.assert_left_to_person(app, "Escalated PR is open again after the close; a person decides", self.esc)
+        self.assertEqual(app.writes, [])
+
     def test_an_unreadable_head_is_refused_without_writes(self):
         self.close_ready()
         app = CloseApp(None)
@@ -460,7 +495,7 @@ class CloseEscalatedPrTests(FollowupCloseFixture):
         self.assertEqual(app.writes, [])
         completion = self.manager.task(self.task_id)["followup_completion"]
         self.assertFalse(completion["pr_closed"])
-        self.assertNotIn("head_moved", completion)
+        self.assertNotIn("left_to_person", completion)
 
     def test_an_unclosed_followup_is_refused_before_any_provider_call(self):
         self.start_followup()

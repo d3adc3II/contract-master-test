@@ -309,7 +309,7 @@ class Manager:
         escalated = Store.task(db, task["followup_of"]["task"])
         record = escalated.get("followup_completion") or {}
         return record.get("followup_task") == task["id"] and record.get("pr_closed") is not True \
-            and not record.get("head_moved")
+            and not record.get("left_to_person")
 
     def _owned(self, db, task_id, token, operation, allow_blocked=False):
         row = db.execute("SELECT * FROM ownership WHERE task=? AND token=?", (task_id, token)).fetchone()
@@ -782,28 +782,16 @@ class Manager:
             number, escalated_id, expected = pull_request["number"], escalated["id"], escalated["output_commit"]
         if record.get("pr_closed") is True:
             return {"closed": True, "already": True}
-        moved = {"closed": False, "reason": "Escalated PR head moved after escalation; a person decides",
-                 "number": number}
-        if record.get("head_moved"):
-            return dict(moved, head=record["head_moved"])
+        if record.get("left_to_person"):
+            return dict(record["left_to_person"], closed=False, number=number)
         pull = app.pull(number)
         if pull.get("merged"):
-            # A person merged it: nothing to close or comment. Record it so the closure is no longer pending.
-            with self.store.transaction() as db:
-                escalated = Store.task(db, escalated_id)
-                escalated["followup_completion"].update(pr_closed=True, pr_merged=True)
-                Store.save(db, escalated)
-            return {"closed": False, "merged": True, "number": number}
-        head = (pull.get("head") or {}).get("sha")
-        if not head:
-            raise ContractError("Escalated PR head is unreadable")
+            return self._record_merged(escalated_id, number)
+        head = self._pull_head(pull)
         if head != expected:
             # New work on the escalated branch was never shown to be superseded: write nothing.
-            with self.store.transaction() as db:
-                escalated = Store.task(db, escalated_id)
-                escalated["followup_completion"]["head_moved"] = head
-                Store.save(db, escalated)
-            return dict(moved, head=head)
+            return self._leave_to_person(escalated_id, number, head,
+                                         "Escalated PR head moved after escalation; a person decides")
         marker = "<!-- contract-master:" + escalated_id + ":followup-close -->"
         body = ("Superseded by follow-up " + record["followup_issue"] + ", merged in " + record["pr_url"]
                 + " (" + record["merged_commit"] + ").\n\n" + marker)
@@ -816,11 +804,46 @@ class Manager:
             with self.store.transaction() as db:
                 self.store.authorize(db)
                 app.close_pull(number)
+        # GitHub's close has no head condition: read the PR back and record only what it shows.
+        after = app.pull(number)
+        if after.get("merged"):
+            return self._record_merged(escalated_id, number)
+        head = self._pull_head(after)
+        if head != expected:
+            return self._leave_to_person(escalated_id, number, head,
+                                         "Escalated PR head moved before the close; a person decides")
+        if after.get("state") != "closed":
+            return self._leave_to_person(escalated_id, number, head,
+                                         "Escalated PR is open again after the close; a person decides")
         with self.store.transaction() as db:
             escalated = Store.task(db, escalated_id)
             escalated["followup_completion"]["pr_closed"] = True
             Store.save(db, escalated)
         return {"closed": True, "number": number}
+
+    @staticmethod
+    def _pull_head(pull):
+        head = (pull.get("head") or {}).get("sha")
+        if not head:
+            raise ContractError("Escalated PR head is unreadable")
+        return head
+
+    def _record_merged(self, escalated_id, number):
+        # A person merged it: nothing to close or comment. Record it so the closure is no longer pending.
+        with self.store.transaction() as db:
+            escalated = Store.task(db, escalated_id)
+            escalated["followup_completion"].update(pr_closed=True, pr_merged=True)
+            Store.save(db, escalated)
+        return {"closed": False, "merged": True, "number": number}
+
+    def _leave_to_person(self, escalated_id, number, head, reason):
+        """Stop automation for this PR: recorded once, no longer pending, and a rerun repeats it."""
+        left = {"reason": reason, "head": head}
+        with self.store.transaction() as db:
+            escalated = Store.task(db, escalated_id)
+            escalated["followup_completion"]["left_to_person"] = left
+            Store.save(db, escalated)
+        return dict(left, closed=False, number=number)
 
     def release(self, task_id, token, settlement_evidence):
         if not settlement_evidence:

@@ -63,7 +63,7 @@ def pending_closures(db):
     for row in db.execute("SELECT id,data FROM tasks ORDER BY id").fetchall():
         task = json.loads(row["data"])
         completion = task.get("followup_completion")
-        if not completion or completion.get("pr_closed") is True or completion.get("head_moved"):
+        if not completion or completion.get("pr_closed") is True or completion.get("left_to_person"):
             continue
         result.append({"escalated_task": row["id"], "issue": (task.get("issue") or {}).get("identifier"),
                        "followup_task": completion["followup_task"],

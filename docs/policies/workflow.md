@@ -142,8 +142,8 @@ and planning the new revision. One active revision per issue is enforced in SQLi
    task is a linked follow-up and its base is the escalated output commit, its verified
    head descends from it and its passing verification holds the carry-over criterion,
    `complete` also enqueues a completion comment and Done for the escalated issue, and
-   `close-escalated-pr` closes the escalated PR unless its head moved after escalation,
-   which a person then handles; otherwise both stay as they are and the reason goes to
+   `close-escalated-pr` closes the escalated PR unless its head moved after escalation
+   or it is reopened (read back after the close), which a person then handles; otherwise both stay as they are and the reason goes to
    HANDOFF.
 
 Orca task settlement and product acceptance are separate. `worker_done` settles an

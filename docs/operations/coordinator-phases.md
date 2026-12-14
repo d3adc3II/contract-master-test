@@ -161,7 +161,9 @@ pending. If a person already merged the escalated PR, it
 writes nothing to GitHub, records the merge and returns `merged: true`; note that in
 `handoff`. If the escalated PR's head is no longer the escalated output commit, it
 writes nothing, returns `closed: false` with the reason and drops the closure from
-`pending_closures`: record it with `handoff` for a person, then `release`.
+`pending_closures`: record it with `handoff` for a person, then `release`. GitHub's
+close has no head condition, so it reads the PR back after closing; a head that moved
+meanwhile, or a PR open again, gets the same `closed: false` and handling.
 
 ## Settle external
 
