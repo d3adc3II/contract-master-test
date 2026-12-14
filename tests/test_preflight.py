@@ -12,7 +12,7 @@ from contract_master.turns import TurnLease
 
 def idle_brief():
     """The brief of idle turn 1582497c (2026-12-13)."""
-    return {"complete": True, "tasks": [], "reviews": [],
+    return {"complete": True, "tasks": [], "pending_closures": [], "reviews": [],
             "scan": [{"repo": "d3hl/contract-master", "head": "e", "tip": "e", "current": True}],
             "outbox": [], "spool": [], "local_handoffs": [], "handoffs": {}}
 
@@ -101,6 +101,15 @@ class PreflightTests(unittest.TestCase):
 
     def test_not_idle_active_tasks(self):
         self.assert_not_idle("active tasks", brief={**idle_brief(), "tasks": [{"id": "task-1"}]})
+
+    def test_not_idle_pending_pr_closures(self):
+        row = {"escalated_task": "task-1", "issue": "D3S-1", "followup_task": "task-2", "pr": "u"}
+        self.assert_not_idle("pending PR closures", brief={**idle_brief(), "pending_closures": [row]})
+
+    def test_active_tasks_still_win_over_pending_pr_closures(self):
+        brief = {**idle_brief(), "tasks": [{"id": "task-1"}],
+                 "pending_closures": [{"escalated_task": "task-2"}]}
+        self.assert_not_idle("active tasks", brief=brief)
 
     def test_not_idle_open_reviews(self):
         self.assert_not_idle("open reviews", brief={**idle_brief(), "reviews": [{"key": "a/b#1"}]})

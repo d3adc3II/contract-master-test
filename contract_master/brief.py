@@ -57,14 +57,40 @@ def scan_rows(db):
     return [json.loads(row[1]) for row in rows]
 
 
+def pending_closures(db):
+    """Escalated tasks whose PR closure did not finish; the next turn runs close-escalated-pr again.
+
+    An entry with `left_to_person` needs no rerun: its handoff and release are still due.
+    """
+    result = []
+    for row in db.execute("SELECT id,data FROM tasks ORDER BY id").fetchall():
+        task = json.loads(row["data"])
+        completion = task.get("followup_completion")
+        if not completion or completion.get("pr_closed") is True:
+            continue
+        entry = {"escalated_task": row["id"], "issue": (task.get("issue") or {}).get("identifier"),
+                 "followup_task": completion["followup_task"],
+                 "pr": (task.get("pull_request") or {}).get("url")}
+        left = completion.get("left_to_person")
+        if left:
+            # Listed until the follow-up task is released, so its handoff is not lost.
+            owned = db.execute("SELECT 1 FROM ownership WHERE task=?", (completion["followup_task"],)).fetchone()
+            if not owned:
+                continue
+            entry["left_to_person"] = left["reason"]
+        result.append(entry)
+    return result
+
+
 def turn_brief(store, registry, orca, spool=None):
     with store.transaction(write=False) as db:
         tasks = task_rows(db, active_only=True)
+        closures = pending_closures(db)
         reviews = review_rows(db)
         scan = scan_rows(db)
         outbox = outbox_rows(db)
-    brief = {"complete": True, "tasks": tasks, "reviews": reviews, "scan": scan,
-             "outbox": outbox}
+    brief = {"complete": True, "tasks": tasks, "pending_closures": closures, "reviews": reviews,
+             "scan": scan, "outbox": outbox}
     if any(item.get("error") for item in scan):
         brief["complete"] = False
     spool = Path(spool) if spool else default_spool()

@@ -24,6 +24,7 @@ ALLOWED = {
     "confirm_merge": {"awaiting_review"},
     "complete": {"awaiting_review"},
     "draft_followup": {"escalated"},
+    "close_escalated_pr": {"done"},
     "release": {"done", "escalated"},
     "supersede": {"planning", "ready", "implementing", "verifying", "rework", "awaiting_review"},
     # Not implementing: a DeepSeek worker may still run there.
@@ -61,6 +62,7 @@ class PhaseGateTests(WorkflowFixture):
                 "version": "1.0", "task_id": tid, "title": "Fix it", "description": "Fix it.",
                 "goal": "Fix it", "acceptance_criteria": ["Fixed"], "allowed_scope": ["src/x.py"],
                 "root_cause": "Cause", "corrections": [{"correction": "Fix it", "criterion": "Fixed"}]}),
+            "close_escalated_pr": lambda: m.close_escalated_pr(tid, tok, FakeApp()),
             "release": lambda: m.release(tid, tok, "Orca settlement accepted"),
             "supersede": lambda: m.supersede(tid, tok, "Orca settlement accepted"),
             "settle_external": lambda: m.settle_external(tid, tok, {

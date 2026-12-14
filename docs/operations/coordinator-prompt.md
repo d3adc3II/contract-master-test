@@ -1,16 +1,16 @@
 # Coordinator turn
 
 First run `doctor`, then `preflight --hold` in the background before any other read,
-its JSON to a private temp file. Stop if `doctor` lists a blocker. On `"idle": true`
+JSON to a private temp file. Stop if `doctor` lists a blocker. On `"idle": true`
 reply "Idle: nothing for the coordinator; use a chat session for anything else." and
 stop; on `"lease held"`, "A preflight or turn holds the lease; run again in about 10
 minutes." and stop. Otherwise its lease is yours: do not rerun `turn-start`,
-`turn-brief`, `reconcile` or the review commands this turn. If `preflight` fails, run
+`turn-brief`, `reconcile` or the review commands. If `preflight` fails, run
 the turn without it.
 
 Then read by phase: always `docs/policies/context-and-security.md`
-and `docs/operations/HANDOFF.md`; read `docs/operations/orca.md` by section (`grep -n '^#'`, then the
-sections the next step needs) before any lease, outbox, dispatch, verification,
+and `docs/operations/HANDOFF.md`; read `docs/operations/orca.md` by section (`grep -n '^#'`, then
+the sections that step needs) before any lease, outbox, dispatch, verification,
 `settle-external` or governance step; read `docs/operations/pilot.md` before any
 `--live` command; `docs/onboarding/repositories.md` only for onboarding or a registry
 lookup.
@@ -21,8 +21,8 @@ from a clean `main` checkout.
 
 Claude plans and decides here; it never implements, commits or merges. Once
 `turn-start` succeeds, the guard hook refuses those actions until `turn-end`: a
-refusal is a handoff signal, never route around it ("Coordinator role guard" in the
-Orca coordination doc).
+refusal is a handoff signal, never route around it ("Coordinator role guard" in
+`orca.md`).
 
 ## Work by phase
 
@@ -36,7 +36,7 @@ none.
 | a queued task, or one in `planning` | Planning |
 | a planned task to start on a worker | Dispatch |
 | an output commit, a task in `verifying`, rework | Verification |
-| a passing verdict, `awaiting_review`, a merged PR | Merge and completion |
+| a passing verdict, `awaiting_review`, a merged PR, `pending_closures` | Merge and completion |
 | a task blocked "Issue is closed" | Settle external |
 | a not-sent receipt, a spool file, lost state | Recovery |
 
@@ -53,27 +53,27 @@ a third standalone renewal is needed and report remaining work.
 
 If the lease is lost, stop manager/provider writes, call neither `handoff` nor
 `turn-end`, and save any returned not-sent receipt (Recovery) before stopping.
-Pass `--lease <lease>` to every command the sheet below marks `--lease`. A task token never replaces it.
-Read-only commands take no lease.
+Pass `--lease <lease>` to every command the sheet marks `--lease`. A task token never
+replaces it. Read-only commands take no lease.
 
-Do not write `.state/coordinator-turn-HANDOFF.md` or any other local turn log: record
+Do not write `.state/coordinator-turn-HANDOFF.md` or a local turn log: record
 HANDOFF only with `handoff`, and turn details in the Orca turn output.
 
 ## Brief and reconcile
 
 Preflight's `brief` is `turn-brief` (without preflight, run it first): active tasks,
 open governance records, undelivered outbox entries, receipt spool files, local handoff
-files and each active issue's latest Linear HANDOFF. Work from it; read more only for
+files and each active issue's latest HANDOFF. Work from it; read more only for
 the item at hand. If the brief says `"complete": false`, re-read each failed part
 before acting: a failed HANDOFF read counts as unknown, never as verified absence.
 Read one issue's latest HANDOFF with `latest-handoff ISSUE`.
 
 Its `reconcile` is `reconcile --lease <lease> --summary` (full output in a private
-file). Leave parents, incomplete work and
-unmet dependencies unqueued with their reasons; clarify missing requirements in Linear
-through the outbox. Its `reviews` is `review-list --summary` after `review-refresh`,
-`review-gap` and `review-scan` (skipped on `"refresh refused"`; report it); its `gaps` and
-`scan` name any repository behind and any PR to retry. Else run those three with `--lease <lease>`, then the list.
+file). Leave parents, incomplete work and unmet dependencies unqueued with their
+reasons; clarify missing requirements through the outbox. Its `reviews` is
+`review-list --summary` after `review-refresh`, `review-gap` and `review-scan`
+(skipped on `"refresh refused"`; report it); its `gaps` and `scan` name any repository
+behind and any PR to retry. Else run those three with `--lease <lease>`, then the list.
 
 Read manager state only through the manager: `tasks` (add `--issue ISSUE`), `show
 TASK`, `outbox-list`, `review-list --summary` and `review-show KEY`. Never open
@@ -96,7 +96,7 @@ or `uncertain`, keep the lease and say so in the turn output.
 End with a summary of at most 15 lines that a person can paste into a new session:
 what changed, what waits, what needs a person. Follow-up questions go to a new session
 or after `/clear`: this context is large, and every reply re-reads it. The follow-up warning hook reminds
-the person on every prompt after a successful `turn-end`; it never blocks. Any change
+the person on every prompt after `turn-end`; it never blocks. Any change
 a person makes in this session after `turn-end` must leave this `main` checkout clean,
 or the next precheck skips.
 
@@ -126,6 +126,7 @@ Generated from `contract_master/__main__.py`; a test fails when they drift.
 - `verify TASK TOKEN FILE --lease LEASE`
 - `complete TASK TOKEN FILE --lease LEASE [--workspace DIR]`
 - `draft-followup TASK TOKEN --file FILE --lease LEASE`
+- `close-escalated-pr TASK TOKEN [--live] --lease LEASE`
 - `handoff TASK TOKEN FILE --lease LEASE`
 - `orca-receipt TASK TOKEN FILE --lease LEASE`
 - `prepare-dispatch TASK TOKEN RUNNER [--live] --lease LEASE`

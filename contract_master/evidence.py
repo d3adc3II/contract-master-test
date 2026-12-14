@@ -113,6 +113,20 @@ def tree_match(workspace, accepted, merged):
     return found
 
 
+def descends(workspace, ancestor, commit):
+    """Whether `commit` descends from `ancestor`, read from Git; exit 1 is a plain no."""
+    for name, value in (("ancestor", ancestor), ("commit", commit)):
+        # Validate before the value can reach git as an option.
+        if not isinstance(value, str) or not re.fullmatch("[0-9a-f]{40}", value):
+            raise ContractError("The " + name + " commit must be a full 40-character commit ID")
+    # Compare the objects named by the verified IDs, regardless of local replacement refs.
+    run = subprocess.run(["git", "-C", str(workspace), "--no-replace-objects", "merge-base", "--is-ancestor",
+                          ancestor, commit], capture_output=True, check=False)
+    if run.returncode not in (0, 1):
+        raise ContractError("Cannot read ancestry in " + str(workspace))
+    return {"ancestor": ancestor, "commit": commit, "descends": run.returncode == 0}
+
+
 def merged_checks(evidence, required_ids, stored_checks, trees=None):
     """Done-phase checks: all passing on the merged commit (returns None), or the stored passing
     verification results at the accepted commit when the manager's own Git read shows equal trees

@@ -113,6 +113,18 @@ class TurnBriefTests(unittest.TestCase):
         self.assertEqual(brief["scan"], [{"repo": "a/b", "current": False, "ahead_by": 3}])
         self.assertTrue(brief["complete"])
 
+    def test_a_pending_pr_closure_is_listed_whatever_the_task_phase(self):
+        with self.store.transaction() as db:
+            for task_id, closed in (("t2", False), ("t3", True)):
+                item = json.loads(db.execute("SELECT data FROM tasks WHERE id=?", (task_id,)).fetchone()[0])
+                item["followup_completion"] = {"followup_task": "f-" + task_id, "pr_closed": closed}
+                item["pull_request"] = {"url": "https://example.invalid/pull/7", "number": 7}
+                db.execute("UPDATE tasks SET data=? WHERE id=?", (json.dumps(item), task_id))
+        brief = self.brief(FakeOrca())
+        self.assertEqual(brief["pending_closures"],
+                         [{"escalated_task": "t2", "issue": "D3S-2", "followup_task": "f-t2",
+                           "pr": "https://example.invalid/pull/7"}])
+
     def test_a_coverage_gap_error_marks_the_brief_incomplete(self):
         with self.store.transaction() as db:
             db.execute("INSERT INTO scan_state(repo,data) VALUES(?,?)",

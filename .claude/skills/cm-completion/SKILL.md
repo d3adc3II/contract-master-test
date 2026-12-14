@@ -90,6 +90,16 @@ An Orca `worker_done` settles one attempt; it is not product acceptance (workflo
    separate Done write afterwards, and never a direct Linear or PR status write
    (workflow: Phase gates step 6; Governance PRs; superpowers.md: "Every Linear
    workflow write ... goes through the manager outbox").
+
+   When the completed task is a linked follow-up, `complete --workspace` also closes
+   the escalated issue's goal: only if its base is the escalated output commit, the
+   verified head descends from it (`evidence.py` `descends`) and the passing
+   verification holds the escalated draft's carry-over criterion, the manager enqueues
+   a completion comment and Done for the escalated issue and records
+   `followup_completion`; `close-escalated-pr TASK TOKEN --live` then comments and
+   closes the escalated PR if its head is still the escalated output commit. Otherwise both stay as they are (`closed: false` with the
+   reason, which goes to HANDOFF). Never close the escalated issue or PR by hand.
+
 9. Any failure stops completion and escalates; do not run `complete` or
    `review-confirm`. A moved head or base invalidates the verdict and the merge receipt
    (workflow: Phase gates steps 5-6; Governance PRs).

@@ -150,6 +150,23 @@ then reuse the verification checks and pass `--workspace` (`cm-completion` step 
 COMPLETE verdict (rows 1-7), then report row 8. On HOLD, do not run it: for a pending
 check alone, record it with `handoff` and check again next turn; escalate any failure.
 
+Run `complete` on a linked follow-up task with `--workspace` so the manager reads the
+ancestry itself; without it, `complete` refuses and changes nothing. If the result has `followup_closure.closed: true`, run
+`close-escalated-pr TASK TOKEN --live` before `release`; if `closed: false`, record the
+reason with `handoff`. A brief that lists `pending_closures` means `close-escalated-pr`
+did not finish: run it with the follow-up task's token, and do not `release` the
+follow-up task before it succeeds. A later turn gets that token from `claim` with the
+same owner and workspace; `claim` returns it for a done task only while its closure is
+pending. If a person already merged the escalated PR, it
+writes nothing to GitHub, records the merge and returns `merged: true`; note that in
+`handoff`. If the escalated PR's head is no longer the escalated output commit, it
+writes nothing and returns `closed: false` with the reason: the PR is left to a
+person. GitHub's close has no head condition, so it reads the PR back after closing; a
+head that moved meanwhile, a PR open again, or a PR open after an earlier attempted
+close is left to a person the same way. A PR left to a person stays so, even for a
+later follow-up. Its `pending_closures` entry carries `left_to_person` until the
+follow-up task is released: record the reason with `handoff`, then `release`.
+
 ## Settle external
 
 A task blocked "Issue is closed" whose PR a person merged or closed by hand, or whose

@@ -118,7 +118,8 @@ and planning the new revision. One active revision per issue is enforced in SQLi
    their own; they are recorded and go into the final acceptance comment. Two total
    implementation attempts, including the initial attempt. A second unresolved
    verification escalates to a human. Never reset the counter by creating a new task
-   for the same revision.
+   for the same revision. An escalated task stays `escalated`; its follow-up issue
+   (drafted by `draft-followup`) carries the goal on.
 5. **awaiting_review:** Antigravity verification passed. `codex-merge` acts as the
    registered Codex App identity (`merge_identity`): it posts the `codex-verification`
    check, approves the exact verified head and merges with that `sha`, then runs the
@@ -137,7 +138,13 @@ and planning the new revision. One active revision per issue is enforced in SQLi
    notification alone is insufficient. When the merged commit's tree equals the
    accepted head's tree, the rerun is skipped: the passing verification checks at the
    accepted head count instead. The manager compares both trees in Git itself
-   (`complete --workspace`); a tree claim in the evidence never counts.
+   (`complete --workspace`); a tree claim in the evidence never counts. When a completed
+   task is a linked follow-up and its base is the escalated output commit, its verified
+   head descends from it and its passing verification holds the carry-over criterion,
+   `complete` also enqueues a completion comment and Done for the escalated issue, and
+   `close-escalated-pr` closes the escalated PR unless its head moved after escalation
+   or it is reopened (read back after the close), which a person then handles; otherwise both stay as they are and the reason goes to
+   HANDOFF.
 
 Orca task settlement and product acceptance are separate. `worker_done` settles an
 Orca attempt; it does not mark Linear Done. The coordinator checks both identities,

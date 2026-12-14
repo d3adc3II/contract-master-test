@@ -203,6 +203,11 @@ class Manager:
                 else:
                     task["needs_replan"] = True
                     reason = "Material revision: settle current worker, then replan"
+                if not task.get("followup_of"):
+                    # A delayed draft ack can arrive after the follow-up task already exists.
+                    linkage = self._link_followup(db, issue["issue_id"])
+                    if linkage:
+                        task["followup_of"] = linkage
                 Store.save(db, task)
                 return {"queued": False, "task_id": task["id"], "reason": reason or "Existing execution"}
             existing = db.execute("SELECT id FROM tasks WHERE issue=? AND revision=?",
@@ -218,10 +223,32 @@ class Manager:
                     "attempt": 0, "policy": copy.deepcopy(repo), "policy_digest": digest(repo), "context": None,
                     "output_commit": None, "verification": None, "needs_replan": False, "blocked": None,
                     "workspace": None, "branch": None}
+            linkage = self._link_followup(db, issue["issue_id"])
+            if linkage:
+                task["followup_of"] = linkage
             db.execute("INSERT INTO tasks VALUES(?,?,?,?,?)",
                        (task_id, issue["issue_id"], revision, 1, json.dumps(task)))
             queue_comment(db, task_id + ":triage", issue["identifier"], "TRIAGE: eligible; Claude planning. " + task_id)
             return {"queued": True, "task_id": task_id}
+
+    @staticmethod
+    def _link_followup(db, issue_id):
+        """The link for this issue: its recorded association, else a matching delivered draft receipt."""
+        found = db.execute("SELECT issue, task FROM followups WHERE followup_issue=?", (issue_id,)).fetchone()
+        if found:
+            return {"task": found["task"], "issue": found["issue"]}
+        rows = db.execute("SELECT f.issue, f.task, o.receipt FROM followups f"
+                          " JOIN outbox o ON o.key=f.draft_key"
+                          " WHERE f.followup_issue IS NULL AND o.status='delivered' ORDER BY f.rowid")
+        for row in rows:
+            try:
+                receipt = json.loads(row["receipt"])
+            except (TypeError, ValueError):
+                continue  # Not an ack we can read: it matches nothing.
+            if isinstance(receipt, dict) and receipt.get("issue_id") == issue_id:
+                db.execute("UPDATE followups SET followup_issue=? WHERE issue=?", (issue_id, row["issue"]))
+                return {"task": row["task"], "issue": row["issue"]}
+        return None
 
     @staticmethod
     def _dependency(db, issue_id, status, updated_at):
@@ -255,9 +282,13 @@ class Manager:
         workspace = os.path.normcase(str(Path(workspace).resolve()))
         with self.store.transaction() as db:
             task = Store.task(db, task_id)
-            if task["phase"] in phases.SETTLED:
-                raise ContractError("Task is settled")
             current = db.execute("SELECT * FROM ownership WHERE task=?", (task_id,)).fetchone()
+            if task["phase"] in phases.SETTLED:
+                # The same owner may recover the token of a done follow-up whose PR closure is pending.
+                if (current and current["owner"] == owner and current["workspace"] == workspace
+                        and self._closure_pending(db, task)):
+                    return current["token"]
+                raise ContractError("Task is settled")
             if current:
                 if current["owner"] == owner and current["workspace"] == workspace:
                     return current["token"]
@@ -270,6 +301,15 @@ class Manager:
             task.update(workspace=workspace, branch=branch)
             Store.save(db, task)
             return token
+
+    @staticmethod
+    def _closure_pending(db, task):
+        if task["phase"] != "done" or not (task.get("followup_closure") or {}).get("closed"):
+            return False
+        escalated = Store.task(db, task["followup_of"]["task"])
+        record = escalated.get("followup_completion") or {}
+        # A hand-off to a person stays recoverable too, so its handoff and release can still run.
+        return record.get("followup_task") == task["id"] and record.get("pr_closed") is not True
 
     def _owned(self, db, task_id, token, operation, allow_blocked=False):
         row = db.execute("SELECT * FROM ownership WHERE task=? AND token=?", (task_id, token)).fetchone()
@@ -594,11 +634,14 @@ class Manager:
             Store.save(db, current)
         return receipt
 
-    def complete(self, task_id, token, evidence, trees=None):
-        """Final acceptance. `trees` comes from the CLI's own Git read, never from the evidence file."""
+    def complete(self, task_id, token, evidence, trees=None, ancestry=None):
+        """Final acceptance. `trees` and `ancestry` come from the CLI's own Git reads, never from the evidence file."""
         validate("completion", evidence)
         with self.store.transaction() as db:
             task = self._owned(db, task_id, token, "complete")
+            if task.get("followup_of") and ancestry is None:
+                # Refuse before anything is saved, so the retry with --workspace can still close the escalated issue.
+                raise ContractError("Linked follow-up: run complete with --workspace so the manager reads ancestry")
             verification = task["verification"]
             verified = bool(verification) and verification["verdict"] == "pass"
             if evidence["task_id"] != task_id or not verified or evidence["accepted_commit"] != task["output_commit"]:
@@ -615,6 +658,55 @@ class Manager:
             identifier = task["issue"]["identifier"]
             queue_comment(db, task_id + ":completion", identifier, "COMPLETION\n" + json.dumps(completion, indent=2))
             queue_status(db, task_id + ":done", identifier, "Done")
+            if not task.get("followup_of"):
+                return None
+            task["followup_closure"] = self._followup_closure(db, task, evidence, ancestry)
+            Store.save(db, task)
+            return {"followup_closure": task["followup_closure"]}
+
+    @staticmethod
+    def _closure_refused(reason):
+        return {"closed": False, "reason": reason}
+
+    def _followup_closure(self, db, task, evidence, ancestry):
+        """Close the escalated issue's goal when its four conditions hold, in the order they are checked."""
+        from . import followup_draft
+        escalated = Store.task(db, task["followup_of"]["task"])
+        if escalated["phase"] != "escalated":
+            return self._closure_refused("Escalated task is no longer escalated")
+        if task["issue"]["repo_id"] != escalated["issue"]["repo_id"]:
+            return self._closure_refused("Follow-up repository differs from the escalated repository")
+        if task["issue"]["base_commit"] != escalated["output_commit"]:
+            return self._closure_refused("Follow-up base is not the escalated output commit")
+        if ancestry is None:
+            return self._closure_refused("Ancestry not read: run complete with --workspace")
+        if (ancestry.get("ancestor") != escalated["output_commit"]
+                or ancestry.get("commit") != task["output_commit"]):
+            return self._closure_refused("Ancestry read is for other commits")
+        if not ancestry.get("descends"):
+            return self._closure_refused("Verified head does not descend from the escalated output commit")
+        block = (escalated.get("followup_draft") or {}).get("block") or {}
+        carried = [criterion for criterion in block.get("acceptance_criteria") or []
+                   if isinstance(criterion, str) and criterion.startswith(followup_draft.CARRY_OVER)]
+        accepted = task["verification"]["acceptance_evidence"]
+        if len(carried) != 1 or not any(item["criterion"] == carried[0] and item["passed"]
+                                        for item in accepted):
+            return self._closure_refused("Carry-over criterion missing from the passing verification")
+        record = {"followup_task": task["id"], "followup_issue": task["issue"]["identifier"],
+                  "accepted_commit": evidence["accepted_commit"], "merged_commit": evidence["merged_commit"],
+                  "pr_url": evidence["pr_url"]}
+        identifier = escalated["issue"]["identifier"]
+        # Keyed by the follow-up task too: a later revision's completion must not reuse delivered keys.
+        key = escalated["id"] + ":followup:" + task["id"]
+        queue_comment(db, key + ":completion", identifier, "FOLLOW-UP COMPLETED\n" + json.dumps(record, indent=2))
+        queue_status(db, key + ":done", identifier, "Done")
+        previous = escalated.get("followup_completion") or {}
+        if previous.get("left_to_person"):
+            # A PR once handed to a person stays with the person; automation never retakes it.
+            record["left_to_person"] = previous["left_to_person"]
+        escalated["followup_completion"] = dict(record, pr_closed=False)
+        Store.save(db, escalated)  # Its goal is delivered; the phase stays escalated.
+        return {"closed": True}
 
     def draft_followup(self, task_id, token, draft):
         """Enqueue exactly one narrowed follow-up draft for an escalated task; send nothing."""
@@ -676,6 +768,95 @@ class Manager:
             Store.save(db, task)
             return {"task_id": task_id, "draft_key": draft_key, "block": built["block"],
                     "labels": built["payload"]["labels"]}
+
+    def close_escalated_pr(self, task_id, token, app):
+        """Close the escalated task's PR as the App that opened it, once its follow-up completed."""
+        with self.store.transaction() as db:
+            task = self._owned(db, task_id, token, "close_escalated_pr")
+            if not (task.get("followup_closure") or {}).get("closed"):
+                raise ContractError("Follow-up closure did not complete for this task")
+            if not task.get("followup_of"):
+                raise ContractError("Task is not a linked follow-up")
+            escalated = Store.task(db, task["followup_of"]["task"])
+            record, pull_request = escalated.get("followup_completion"), escalated.get("pull_request")
+            if not record or not pull_request:
+                raise ContractError("Escalated task has no follow-up completion or pull request")
+            if task["issue"]["repo_id"] != escalated["issue"]["repo_id"]:
+                raise ContractError("Follow-up repository differs from the escalated repository")
+            number, escalated_id, expected = pull_request["number"], escalated["id"], escalated["output_commit"]
+        if record.get("pr_closed") is True:
+            return {"closed": True, "already": True}
+        if record.get("left_to_person"):
+            return dict(record["left_to_person"], closed=False, number=number)
+        pull = app.pull(number)
+        if pull.get("merged"):
+            return self._record_merged(escalated_id, number)
+        head = self._pull_head(pull)
+        if record.get("close_attempted") and pull.get("state") != "closed":
+            # A close may already have landed and been reopened by a person: never close again.
+            return self._leave_to_person(escalated_id, number, head,
+                                         "Escalated PR is open after an attempted close; a person decides")
+        if head != expected:
+            # New work on the escalated branch was never shown to be superseded: write nothing.
+            return self._leave_to_person(escalated_id, number, head,
+                                         "Escalated PR head moved after escalation; a person decides")
+        marker = "<!-- contract-master:" + escalated_id + ":followup-close -->"
+        body = ("Superseded by follow-up " + record["followup_issue"] + ", merged in " + record["pr_url"]
+                + " (" + record["merged_commit"] + ").\n\n" + marker)
+        comments = app.issue_comments(number)
+        if not any(marker in (comment.get("body") or "") for comment in comments):
+            with self.store.transaction() as db:
+                self.store.authorize(db)
+                app.comment(number, body)
+        if pull["state"] == "open":
+            with self.store.transaction() as db:
+                self.store.authorize(db)
+                escalated = Store.task(db, escalated_id)
+                escalated["followup_completion"]["close_attempted"] = True
+                Store.save(db, escalated)
+            with self.store.transaction() as db:
+                self.store.authorize(db)
+                app.close_pull(number)
+        # GitHub's close has no head condition: read the PR back and record only what it shows.
+        after = app.pull(number)
+        if after.get("merged"):
+            return self._record_merged(escalated_id, number)
+        head = self._pull_head(after)
+        if head != expected:
+            return self._leave_to_person(escalated_id, number, head,
+                                         "Escalated PR head moved before the close; a person decides")
+        if after.get("state") != "closed":
+            return self._leave_to_person(escalated_id, number, head,
+                                         "Escalated PR is open again after the close; a person decides")
+        with self.store.transaction() as db:
+            escalated = Store.task(db, escalated_id)
+            escalated["followup_completion"]["pr_closed"] = True
+            Store.save(db, escalated)
+        return {"closed": True, "number": number}
+
+    @staticmethod
+    def _pull_head(pull):
+        head = (pull.get("head") or {}).get("sha")
+        if not head:
+            raise ContractError("Escalated PR head is unreadable")
+        return head
+
+    def _record_merged(self, escalated_id, number):
+        # A person merged it: nothing to close or comment. Record it so the closure is no longer pending.
+        with self.store.transaction() as db:
+            escalated = Store.task(db, escalated_id)
+            escalated["followup_completion"].update(pr_closed=True, pr_merged=True)
+            Store.save(db, escalated)
+        return {"closed": False, "merged": True, "number": number}
+
+    def _leave_to_person(self, escalated_id, number, head, reason):
+        """Stop automation for this PR: recorded once, no longer pending, and a rerun repeats it."""
+        left = {"reason": reason, "head": head}
+        with self.store.transaction() as db:
+            escalated = Store.task(db, escalated_id)
+            escalated["followup_completion"]["left_to_person"] = left
+            Store.save(db, escalated)
+        return dict(left, closed=False, number=number)
 
     def release(self, task_id, token, settlement_evidence):
         if not settlement_evidence:
