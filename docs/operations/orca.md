@@ -456,10 +456,24 @@ flushes again. A lone matching issue sent by a flush is adopted or delivered onl
 its title equals the draft's and its description has the exact
 `Contract Master outbox key:` line; otherwise nothing is written and the entry stays
 uncertain with a `RefusedBeforeWrite` receipt naming the issue, until an operator
-restores them (and adds the `related` relation) or deletes the issue. An entry already
-`sending` from an interrupted send whose lookup finds such a mismatched issue keeps its
-existing receipt and stays uncertain. A listing whose description cannot be read is a
-provider fault: the flush writes nothing and no not-sent receipt is issued.
+follows the receipt check below. An entry already `sending` from an interrupted send
+whose lookup finds such a mismatched issue keeps its existing receipt and stays
+uncertain. A listing whose description cannot be read is a provider fault: the flush
+writes nothing and no not-sent receipt is issued.
+
+Before acting on a mismatched issue, an operator reads the entry's saved receipt first:
+
+- A `RefusedBeforeWrite` receipt (`{send_id, error, type: "RefusedBeforeWrite"}`): the
+  operator either restores the issue's title and exact `Contract Master outbox key:`
+  line, adds the `related` relation and flushes again, or deletes the issue. After a
+  delete, the next flush returns the not-sent receipt and, after `recover-not-sent`,
+  creates the issue once.
+- A plain `{send_id}` receipt (an interrupted send): the operator never deletes the
+  issue. They restore the title and exact `Contract Master outbox key:` line, add the
+  `related` relation and flush again, or escalate.
+- After restoring a follow-up issue, if that issue is already Done, its task completed
+  without the link, so the escalated issue and its PR were not closed automatically;
+  the operator closes them by hand.
 
 Orca `linear_write_unconfirmed` receipts are preserved as typed error text. Follow
 the returned exact writeId/nextSteps for a bounded replay, or inspect complete
