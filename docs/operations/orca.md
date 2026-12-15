@@ -285,6 +285,10 @@ checks, approves and merges, and does not depend on a Codex subscription.
    It finds the D-Bus on which agy's keyring sign-in is reachable (the address
    changes when Orca serve restarts) with the quota-free `agy models` probe, runs
    `agy --sandbox` with a fixed model, and writes only the structured verdict.
+   agy 1.5.31 in headless mode denies tools it cannot prompt for (D3S-242), so the
+   wrapper gives it one session-only permission, `read_file(<checkout>)`. A run
+   that reports denied tools fails with `Antigravity denied tools: ...`, and after
+   the run the checkout must still be clean or the verdict is refused.
 5. Outcome `verdict`: submit OUTPUT with `verify` (or `review-verify`). A "not signed
    in" error: escalate to the owner, who signs in with `agy` in an Orca terminal; never
    start a browser sign-in inside a turn. Outcome `deferred` (five-hour quota below
