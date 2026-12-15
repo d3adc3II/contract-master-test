@@ -87,13 +87,18 @@ def run(checkout, prompt_file, schema, output, runner=subprocess.run, paths=None
         return {"outcome": "deferred",
                 "reason": "Antigravity five-hour quota at " + str(remaining) + "%; verify in the next turn"}
     schema = Path(schema).resolve()
+    settings = json.dumps({"permissions": {"allow": ["read_file(" + str(Path(checkout).resolve()) + ")"]}})
     argv = ["agy", "--sandbox", "--model", MODEL, "--output-format", "json", "--json-schema", str(schema),
-            "--print=" + Path(prompt_file).read_text()]
+            "--settings", settings, "--print=" + Path(prompt_file).read_text()]
     try:
         completed = runner(argv, cwd=checkout, env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True,
                            timeout=TIMEOUT)
     except subprocess.TimeoutExpired:
         raise ContractError("Antigravity did not finish within " + str(TIMEOUT) + " seconds") from None
+    status = runner(["git", "-C", checkout, "status", "--porcelain"], capture_output=True, text=True,
+                    timeout=PROBE_TIMEOUT)
+    if status.returncode != 0 or status.stdout.strip():
+        raise ContractError("Antigravity changed the verification checkout: " + checkout)
     try:
         result = json.loads(completed.stdout)
     except (TypeError, ValueError):
@@ -103,6 +108,10 @@ def run(checkout, prompt_file, schema, output, runner=subprocess.run, paths=None
         if "quota" in error.lower():
             return {"outcome": "deferred", "reason": "Antigravity quota: " + error[:200]}
         raise ContractError("Antigravity failed: " + (error[:200] or "status " + str(result.get("status"))))
+    denied = result.get("denied_actions")
+    if isinstance(denied, list) and denied:
+        actions = [str(item.get("action")) if isinstance(item, dict) else str(item) for item in denied]
+        raise ContractError("Antigravity denied tools: " + ", ".join(actions))
     verdict = result.get("structured_output")
     if not isinstance(verdict, dict) or "verdict" not in verdict:
         raise ContractError("Antigravity returned no structured verdict")

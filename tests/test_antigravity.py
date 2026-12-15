@@ -18,8 +18,9 @@ VERDICT = {"version": "1.0", "verdict": "pass", "author": "antigravity"}
 class FakeRunner:
     """Stands in for subprocess.run; answers git, agy models, agy usage and the verdict run."""
 
-    def __init__(self, five=71, result=None, dirty="", signed_in=(GOOD_BUS,)):
-        self.calls, self.five, self.dirty, self.signed_in = [], five, dirty, signed_in
+    def __init__(self, five=71, result=None, dirty="", dirty_after="", signed_in=(GOOD_BUS,)):
+        self.calls, self.five, self.dirty, self.dirty_after = [], five, dirty, dirty_after
+        self.signed_in, self.verdict_ran = signed_in, False
         self.result = result if result is not None else {
             "status": "SUCCESS", "conversation_id": "conv-1", "structured_output": VERDICT}
 
@@ -28,11 +29,13 @@ class FakeRunner:
         bus = (kwargs.get("env") or {}).get("DBUS_SESSION_BUS_ADDRESS", "")
         signed_in = any(bus == "unix:path=" + path for path in self.signed_in)
         if argv[0] == "git":
-            return SimpleNamespace(returncode=0, stdout=self.dirty, stderr="")
+            return SimpleNamespace(returncode=0, stdout=self.dirty_after if self.verdict_ran else self.dirty,
+                                   stderr="")
         if argv[1:] == ["models"]:
             return SimpleNamespace(returncode=0, stdout=MODELS if signed_in else "", stderr="")
         if argv[1:] == ["usage"]:
             return SimpleNamespace(returncode=0, stdout=USAGE.format(five=self.five), stderr="")
+        self.verdict_ran = True
         return SimpleNamespace(returncode=0 if self.result.get("status") == "SUCCESS" else 1,
                                stdout=json.dumps(self.result), stderr="")
 
@@ -65,13 +68,49 @@ class AntigravityVerifyTests(unittest.TestCase):
         [argv] = runner.verdict_runs()
         self.assertEqual(argv[:8], ["agy", "--sandbox", "--model", "gemini-4-hydrogen-xhigh", "--output-format",
                                     "json", "--json-schema", str(self.schema)])
-        self.assertEqual(argv[8], "--print=Review the diff.\nReturn the verdict.")
+        self.assertEqual(argv[8], "--settings")
+        self.assertEqual(json.loads(argv[9]), {"permissions": {"allow": [
+            "read_file(" + str(Path(CHECKOUT).resolve()) + ")"]}})
+        self.assertEqual(argv[10], "--print=Review the diff.\nReturn the verdict.")
+        self.assertEqual(len(argv), 11)
         self.assertNotIn("--dangerously-skip-permissions", argv)
         kwargs = next(k for a, k in runner.calls if a == argv)
         self.assertEqual(kwargs["cwd"], CHECKOUT)
         self.assertEqual(kwargs["env"]["DBUS_SESSION_BUS_ADDRESS"], "unix:path=" + GOOD_BUS)
         self.assertEqual(kwargs["stdin"], antigravity.subprocess.DEVNULL)
         self.assertEqual(kwargs["timeout"], antigravity.TIMEOUT)
+        verdict_index = next(i for i, (a, _) in enumerate(runner.calls) if a == argv)
+        self.assertIn(["git", "-C", CHECKOUT, "status", "--porcelain"],
+                      [a for a, _ in runner.calls[verdict_index + 1:]])
+
+    def test_denied_tools_raise_and_write_no_verdict(self):
+        denied = [{"action": "read_file", "display_name": "ReadFile"}, {"action": "write_file"}]
+        with self.assertRaises(ContractError) as caught:
+            self.run_verify(FakeRunner(result={"status": "SUCCESS", "structured_output": None,
+                                               "denied_actions": denied}))
+        self.assertIn("read_file", str(caught.exception))
+        self.assertIn("write_file", str(caught.exception))
+        self.assertFalse(self.output.exists())
+        with self.assertRaises(ContractError) as caught:
+            self.run_verify(FakeRunner(result={"status": "SUCCESS", "structured_output": VERDICT,
+                                               "denied_actions": denied}))
+        self.assertIn("read_file", str(caught.exception))
+        self.assertFalse(self.output.exists())
+
+    def test_empty_denied_actions_is_ignored(self):
+        result = self.run_verify(FakeRunner(result={"status": "SUCCESS", "structured_output": VERDICT,
+                                                    "denied_actions": []}))
+        self.assertEqual(result["outcome"], "verdict")
+
+    def test_changed_checkout_after_the_run_refuses_the_verdict(self):
+        with self.assertRaisesRegex(ContractError, "changed the verification checkout"):
+            self.run_verify(FakeRunner(dirty_after="?? probe.txt\n"))
+        self.assertFalse(self.output.exists())
+        error = "Individual quota reached. Please upgrade your subscription to increase your limits."
+        with self.assertRaisesRegex(ContractError, "changed the verification checkout"):
+            self.run_verify(FakeRunner(dirty_after="?? probe.txt\n",
+                                       result={"status": "ERROR", "error": error}))
+        self.assertFalse(self.output.exists())
 
     def test_relative_schema_is_resolved_before_changing_checkout(self):
         runner = FakeRunner()
