@@ -18,8 +18,10 @@ VERDICT = {"version": "1.0", "verdict": "pass", "author": "antigravity"}
 class FakeRunner:
     """Stands in for subprocess.run; answers git, agy models, agy usage and the verdict run."""
 
-    def __init__(self, five=71, result=None, dirty="", dirty_after="", signed_in=(GOOD_BUS,)):
+    def __init__(self, five=71, result=None, dirty="", dirty_after="", status_after_returncode=0,
+                 signed_in=(GOOD_BUS,)):
         self.calls, self.five, self.dirty, self.dirty_after = [], five, dirty, dirty_after
+        self.status_after_returncode = status_after_returncode
         self.signed_in, self.verdict_ran = signed_in, False
         self.result = result if result is not None else {
             "status": "SUCCESS", "conversation_id": "conv-1", "structured_output": VERDICT}
@@ -29,8 +31,9 @@ class FakeRunner:
         bus = (kwargs.get("env") or {}).get("DBUS_SESSION_BUS_ADDRESS", "")
         signed_in = any(bus == "unix:path=" + path for path in self.signed_in)
         if argv[0] == "git":
-            return SimpleNamespace(returncode=0, stdout=self.dirty_after if self.verdict_ran else self.dirty,
-                                   stderr="")
+            if self.verdict_ran:
+                return SimpleNamespace(returncode=self.status_after_returncode, stdout=self.dirty_after, stderr="")
+            return SimpleNamespace(returncode=0, stdout=self.dirty, stderr="")
         if argv[1:] == ["models"]:
             return SimpleNamespace(returncode=0, stdout=MODELS if signed_in else "", stderr="")
         if argv[1:] == ["usage"]:
@@ -111,6 +114,13 @@ class AntigravityVerifyTests(unittest.TestCase):
             self.run_verify(FakeRunner(dirty_after="?? probe.txt\n",
                                        result={"status": "ERROR", "error": error}))
         self.assertFalse(self.output.exists())
+
+    def test_failed_status_after_the_run_refuses_the_verdict(self):
+        runner = FakeRunner(status_after_returncode=128)
+        with self.assertRaisesRegex(ContractError, "changed the verification checkout"):
+            self.run_verify(runner)
+        self.assertFalse(self.output.exists())
+        self.assertEqual(len(runner.verdict_runs()), 1)
 
     def test_relative_schema_is_resolved_before_changing_checkout(self):
         runner = FakeRunner()
