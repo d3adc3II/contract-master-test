@@ -473,9 +473,13 @@ Before acting on a mismatched issue, an operator reads the entry's saved receipt
   write): the operator never deletes the issue. They restore the title and exact
   `Contract Master outbox key:` line, add the `related` relation and flush again, or
   escalate.
-- After restoring a follow-up issue, if that issue is already Done, its task completed
-  without the link, so the escalated issue and its PR were not closed automatically;
-  the operator closes them by hand.
+- After restoring a follow-up issue, the operator checks its task with
+  `tasks --issue <follow-up>`, not its Linear status: a person can set Done by hand,
+  and a completed task's Done update can still wait in the outbox. If the task's
+  `phase` is `done`, it completed without the link, so the escalated issue and its PR
+  were not closed automatically; the operator closes them by hand. Otherwise both stay
+  open: a task that is still active is linked at the next reconciliation once the
+  entry is delivered, and any other phase is escalated to a person.
 
 Orca `linear_write_unconfirmed` receipts are preserved as typed error text. Follow
 the returned exact writeId/nextSteps for a bounded replay, or inspect complete
