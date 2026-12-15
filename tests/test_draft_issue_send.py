@@ -32,6 +32,14 @@ def option(argv, name):
     return argv[argv.index(name) + 1]
 
 
+def drafted(orca, identifier, value):
+    """Add the issue exactly as `send` creates it: payload title, body and visible key line."""
+    data = json.loads(value["payload"])
+    description = (data["body"].rstrip() + "\n\nContract Master outbox key: " + digest(value["key"])
+                   + "\n\n" + LinearTransport.marker(value))
+    return orca.add_issue(identifier, description, project=data["project"], title=data["title"])
+
+
 class FakeDraftOrca:
     """In-memory Linear: `create` appends an issue, `relation add` appends a relation."""
     def __init__(self):
@@ -40,20 +48,22 @@ class FakeDraftOrca:
         self.relations = {}
         self.fail = {}
 
-    def add_issue(self, identifier, description, project="project-1"):
+    def add_issue(self, identifier, description, project="project-1", title=""):
         issue = {"id": "issue-" + str(len(self.issues) + 1), "identifier": identifier,
-                 "project": project, "description": description}
+                 "project": project, "description": description, "title": title}
         self.issues[identifier] = issue
         self.relations[identifier] = []
         return issue
 
     def project_issues(self, project, workspace):
-        return [{"id": issue["id"], "identifier": identifier, "description": issue["description"]}
+        return [{"id": issue["id"], "identifier": identifier, "description": issue["description"],
+                 "title": issue["title"]}
                 for identifier, issue in self.issues.items() if issue["project"] == project]
 
     def issue(self, identifier, workspace):
         issue = self.issues[identifier]
-        return {"issue": {"id": issue["id"], "identifier": identifier, "description": issue["description"]},
+        return {"issue": {"id": issue["id"], "identifier": identifier, "description": issue["description"],
+                          "title": issue["title"]},
                 "comments": [], "relations": list(self.relations[identifier])}
 
     def call(self, *argv, body=None):
@@ -62,7 +72,8 @@ class FakeDraftOrca:
             if "create" in self.fail:
                 raise self.fail.pop("create")
             identifier = "TEST-" + str(100 + len(self.issues))
-            issue = self.add_issue(identifier, body or "", option(argv, "--project"))
+            issue = self.add_issue(identifier, body or "", option(argv, "--project"),
+                                   title=option(argv, "--title"))
             return {"issue": {"id": issue["id"], "identifier": identifier}}
         if argv[:3] == ("linear", "relation", "add"):
             if "relation" in self.fail:
@@ -109,11 +120,14 @@ class OutboxFixture(WorkflowFixture):
 
 
 class DraftIssueSendTests(OutboxFixture):
-    def duplicate_draft(self):
+    def duplicate_draft(self, drafted_survivor=False):
         orca = FakeDraftOrca()
         value = entry()
         description = "duplicate\n\n" + digest(value["key"])
-        orca.add_issue("TEST-100", description)
+        if drafted_survivor:
+            drafted(orca, "TEST-100", value)
+        else:
+            orca.add_issue("TEST-100", description)
         orca.add_issue("TEST-101", description)
         outbox = Outbox(self.manager.store)
         outbox.enqueue(value["key"], value["issue"], payload())
@@ -270,7 +284,7 @@ class DraftIssueSendTests(OutboxFixture):
         self.assertEqual(len(orca.relations_calls()), 1)
 
     def test_duplicate_refusal_delivers_the_one_remaining_related_issue_without_create(self):
-        orca, outbox = self.duplicate_draft()
+        orca, outbox = self.duplicate_draft(drafted_survivor=True)
         self.assertEqual(outbox.flush_one(LinearTransport(orca, "ws")), "uncertain")
         del orca.issues["TEST-101"]
         del orca.relations["TEST-101"]
@@ -283,7 +297,7 @@ class DraftIssueSendTests(OutboxFixture):
         self.assertEqual(orca.relations_calls(), [])
 
     def test_duplicate_refusal_with_one_unrelated_survivor_stays_uncertain_without_writes(self):
-        orca, outbox = self.duplicate_draft()
+        orca, outbox = self.duplicate_draft(drafted_survivor=True)
         self.assertEqual(outbox.flush_one(LinearTransport(orca, "ws")), "uncertain")
         before = self.receipt()
         del orca.issues["TEST-101"]
@@ -374,6 +388,222 @@ class DraftIssueSendTests(OutboxFixture):
         self.assertEqual(Outbox(self.manager.store).flush_one(transport), "uncertain")
         self.assertEqual(self.status(), "sending")
 
+    def test_lone_drafted_issue_without_relation_is_adopted_with_only_the_relation(self):
+        orca = FakeDraftOrca()
+        value = entry()
+        drafted(orca, IDENTIFIER, value)
+        outbox = Outbox(self.manager.store)
+        outbox.enqueue(value["key"], value["issue"], payload())
+        transport = LinearTransport(orca, "ws")
+
+        self.assertEqual(outbox.flush_one(transport), "delivered")
+        self.assertEqual(self.status(), "delivered")
+        self.assertEqual(orca.creates(), [])
+        self.assertEqual(len(orca.relations_calls()), 1)
+        self.assertEqual(orca.relations_calls()[0][0][3], IDENTIFIER)
+
+    def test_lone_match_with_other_title_is_refused_without_writes(self):
+        orca = FakeDraftOrca()
+        value = entry()
+        issue = drafted(orca, IDENTIFIER, value)
+        issue["title"] = "Something else"
+        outbox = Outbox(self.manager.store)
+        outbox.enqueue(value["key"], value["issue"], payload())
+        transport = LinearTransport(orca, "ws")
+
+        self.assertEqual(outbox.flush_one(transport), "uncertain")
+        self.assertEqual(self.status(), "sending")
+        saved_text = self.receipt()
+        saved = json.loads(saved_text)
+        self.assertEqual(set(saved), {"send_id", "error", "type"})
+        self.assertEqual(saved["type"], "RefusedBeforeWrite")
+        self.assertIn(IDENTIFIER, saved["error"])
+        self.assertEqual(orca.creates(), [])
+        self.assertEqual(orca.relations_calls(), [])
+
+        self.assertEqual(outbox.flush_one(transport), "uncertain")
+        self.assertEqual(self.status(), "sending")
+        self.assertEqual(self.receipt(), saved_text)
+        self.assertEqual(orca.creates(), [])
+        self.assertEqual(orca.relations_calls(), [])
+
+    def test_lone_match_with_bare_digest_is_refused_without_writes(self):
+        orca = FakeDraftOrca()
+        value = entry()
+        orca.add_issue(IDENTIFIER, digest(value["key"]), title=payload()["title"])
+        outbox = Outbox(self.manager.store)
+        outbox.enqueue(value["key"], value["issue"], payload())
+        transport = LinearTransport(orca, "ws")
+
+        self.assertEqual(outbox.flush_one(transport), "uncertain")
+        self.assertEqual(self.status(), "sending")
+        saved_text = self.receipt()
+        saved = json.loads(saved_text)
+        self.assertEqual(set(saved), {"send_id", "error", "type"})
+        self.assertEqual(saved["type"], "RefusedBeforeWrite")
+        self.assertIn(IDENTIFIER, saved["error"])
+        self.assertEqual(orca.creates(), [])
+        self.assertEqual(orca.relations_calls(), [])
+
+        self.assertEqual(outbox.flush_one(transport), "uncertain")
+        self.assertEqual(self.status(), "sending")
+        self.assertEqual(self.receipt(), saved_text)
+        self.assertEqual(orca.creates(), [])
+        self.assertEqual(orca.relations_calls(), [])
+
+    def test_padded_key_line_is_refused_without_writes(self):
+        for prefix, suffix in ((" ", ""), ("", "  ")):
+            with self.subTest(prefix=prefix, suffix=suffix):
+                orca = FakeDraftOrca()
+                value = entry()
+                data = payload()
+                description = (data["body"].rstrip() + "\n\n" + prefix + "Contract Master outbox key: "
+                               + digest(value["key"]) + suffix + "\n\n" + LinearTransport.marker(value))
+                orca.add_issue(IDENTIFIER, description, project=data["project"], title=data["title"])
+                with self.manager.store.transaction() as db:
+                    db.execute("DELETE FROM outbox")
+                outbox = Outbox(self.manager.store)
+                outbox.enqueue(value["key"], value["issue"], data)
+                transport = LinearTransport(orca, "ws")
+
+                self.assertEqual(outbox.flush_one(transport), "uncertain")
+                self.assertEqual(self.status(), "sending")
+                saved = json.loads(self.receipt())
+                self.assertEqual(saved["type"], "RefusedBeforeWrite")
+                self.assertIn(IDENTIFIER, saved["error"])
+                self.assertEqual(orca.creates(), [])
+                self.assertEqual(orca.relations_calls(), [])
+
+    def test_related_match_with_other_title_is_not_delivered(self):
+        orca = FakeDraftOrca()
+        value = entry()
+        issue = drafted(orca, IDENTIFIER, value)
+        issue["title"] = "Something else"
+        orca.relations[IDENTIFIER].append(
+            {"type": "related", "relatedIssue": {"identifier": "TEST-1"}})
+        transport = LinearTransport(orca, "ws")
+        self.interrupted(value["key"], value["issue"], payload())
+
+        self.assertIsNone(transport.lookup(value))
+        self.assertEqual(Outbox(self.manager.store).flush_one(transport), "uncertain")
+        self.assertEqual(self.status(), "sending")
+        self.assertEqual(orca.calls, [])
+
+    def test_related_match_with_padded_key_line_is_not_delivered(self):
+        for prefix, suffix in ((" ", ""), ("", "  ")):
+            with self.subTest(prefix=prefix, suffix=suffix):
+                orca = FakeDraftOrca()
+                value = entry()
+                data = payload()
+                description = (data["body"].rstrip() + "\n\n" + prefix + "Contract Master outbox key: "
+                               + digest(value["key"]) + suffix + "\n\n" + LinearTransport.marker(value))
+                orca.add_issue(IDENTIFIER, description, project=data["project"], title=data["title"])
+                orca.relations[IDENTIFIER].append(
+                    {"type": "related", "relatedIssue": {"identifier": "TEST-1"}})
+                with self.manager.store.transaction() as db:
+                    db.execute("DELETE FROM outbox")
+                transport = LinearTransport(orca, "ws")
+                self.interrupted(value["key"], value["issue"], data)
+
+                self.assertIsNone(transport.lookup(value))
+                self.assertEqual(orca.calls, [])
+
+    def test_refused_mismatch_recovers_after_the_issue_is_deleted(self):
+        orca = FakeDraftOrca()
+        value = entry()
+        issue = drafted(orca, IDENTIFIER, value)
+        issue["title"] = "Something else"
+        outbox = Outbox(self.manager.store)
+        outbox.enqueue(value["key"], value["issue"], payload())
+        transport = LinearTransport(orca, "ws")
+
+        self.assertEqual(outbox.flush_one(transport), "uncertain")
+        del orca.issues[IDENTIFIER]
+        del orca.relations[IDENTIFIER]
+        with self.assertRaises(SendNotAttempted) as caught:
+            outbox.flush_one(transport)
+        self.assertEqual(outbox.recover_not_sent(caught.exception.recovery), "pending")
+        self.assertEqual(outbox.flush_one(transport), "delivered")
+        self.assertEqual(self.status(), "delivered")
+        self.assertEqual(len(orca.creates()), 1)
+        self.assertEqual(len(orca.relations_calls()), 1)
+
+    def test_unreadable_listing_description_is_offline_without_writes(self):
+        for shape in ("missing", 42):
+            orca = FakeDraftOrca()
+            summary = {"id": "issue-1", "identifier": IDENTIFIER}
+            if shape != "missing":
+                summary["description"] = shape
+            orca.project_issues = lambda project, workspace, summary=summary: [summary]
+            value = entry()
+            with self.manager.store.transaction() as db:
+                db.execute("DELETE FROM outbox")
+            outbox = Outbox(self.manager.store)
+            outbox.enqueue(value["key"], value["issue"], payload())
+            transport = LinearTransport(orca, "ws")
+
+            with self.subTest(shape=shape):
+                self.assertEqual(outbox.flush_one(transport), "offline")
+                self.assertEqual(self.status(), "pending")
+                self.assertEqual(orca.calls, [])
+                with self.assertRaises(ProviderError):
+                    transport.absent(value)
+                with self.assertRaises(ProviderError):
+                    transport.lookup(value)
+
+    def test_unreadable_full_issue_description_is_offline_without_writes(self):
+        for shape in ("missing", 42):
+            with self.subTest(shape=shape):
+                orca = FakeDraftOrca()
+                value = entry()
+                issue = drafted(orca, IDENTIFIER, value)
+                full_issue = {"id": issue["id"], "identifier": IDENTIFIER, "title": issue["title"]}
+                if shape != "missing":
+                    full_issue["description"] = shape
+                orca.issue = lambda identifier, workspace, full_issue=full_issue: {
+                    "issue": full_issue, "comments": [], "relations": []}
+                with self.manager.store.transaction() as db:
+                    db.execute("DELETE FROM outbox")
+                outbox = Outbox(self.manager.store)
+                outbox.enqueue(value["key"], value["issue"], payload())
+                transport = LinearTransport(orca, "ws")
+
+                self.assertEqual(outbox.flush_one(transport), "offline")
+                self.assertEqual(self.status(), "pending")
+                self.assertEqual(orca.calls, [])
+                with self.assertRaises(ProviderError):
+                    transport.lookup(value)
+
+    def test_empty_or_null_description_is_a_non_match(self):
+        orca = FakeDraftOrca()
+        orca.add_issue("TEST-100", "")
+        orca.add_issue("TEST-101", None)
+        transport = LinearTransport(orca, "ws")
+        value = entry()
+
+        receipt = transport.send(value)
+
+        self.assertTrue(receipt["related"])
+        self.assertEqual(len(orca.creates()), 1)
+        self.assertEqual(len(orca.relations_calls()), 1)
+
+    def test_refusal_entry_with_unreadable_listing_issues_no_not_sent_receipt(self):
+        orca = FakeDraftOrca()
+        orca.project_issues = lambda project, workspace: [
+            {"id": "issue-1", "identifier": IDENTIFIER}]
+        value = entry()
+        outbox = Outbox(self.manager.store)
+        outbox.enqueue(value["key"], value["issue"], payload())
+        refusal = json.dumps({"send_id": "abc", "error": "duplicate", "type": "RefusedBeforeWrite"})
+        with self.manager.store.transaction() as db:
+            db.execute("UPDATE outbox SET status='sending',receipt=? WHERE key=?", (refusal, value["key"]))
+        transport = LinearTransport(orca, "ws")
+
+        with self.assertRaises(ProviderError):
+            outbox.flush_one(transport)
+        self.assertEqual(self.status(), "sending")
+        self.assertEqual(self.receipt(), refusal)
+
     def test_payload_without_needs_approval_is_refused_before_any_call(self):
         orca = FakeDraftOrca()
         value = entry(payload=json.dumps(payload(labels=["repo:example"])))
@@ -426,7 +656,8 @@ class DraftIssueDocsTests(unittest.TestCase):
     def test_orca_md_describes_the_draft_issue_kind(self):
         text = " ".join((ROOT / "docs/operations/orca.md").read_text().split())
         for phrase in ("`draft_issue`", "`draft-followup`", "visible", "outbox key digest",
-                       "`RefusedBeforeWrite`", "adds only the relation", "adds the `related` relation by hand"):
+                       "`RefusedBeforeWrite`", "adds only the relation", "adds the `related` relation by hand",
+                       "title equals"):
             self.assertIn(phrase, text)
 
     def test_coordinator_phases_allow_draft_followup(self):

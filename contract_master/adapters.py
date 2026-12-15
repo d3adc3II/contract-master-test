@@ -271,12 +271,37 @@ class Intake:
 
 
 class LinearTransport:
+    KEY_LINE = "Contract Master outbox key: "
+
     def __init__(self, orca, workspace):
         self.orca, self.workspace = orca, workspace
 
     @staticmethod
     def marker(entry):
         return "<!-- contract-master:" + digest(entry["key"]) + " -->"
+
+    @staticmethod
+    def _description(issue):
+        """A listed or full issue's description; an unreadable shape is a provider fault, never 'no match'."""
+        if not isinstance(issue, dict):
+            raise ProviderError("Unreadable description for issue")
+        identifier = str(issue.get("identifier") or "issue")
+        if "description" not in issue:
+            raise ProviderError("Unreadable description for " + identifier)
+        description = issue["description"]
+        if description is None:
+            return ""
+        if isinstance(description, str):
+            return description
+        raise ProviderError("Unreadable description for " + identifier)
+
+    def _is_drafted(self, issue, payload, key_digest):
+        """True only for the issue this draft created: same title and the exact visible key line."""
+        title = issue.get("title")
+        if not isinstance(title, str) or title.strip() != payload["title"].strip():
+            return False
+        return any(line == self.KEY_LINE + key_digest
+                   for line in self._description(issue).splitlines())
 
     def _lookup(self, entry):
         payload = json.loads(entry["payload"])
@@ -296,19 +321,22 @@ class LinearTransport:
         """Find the follow-up by its visible key digest in the payload project; never write."""
         key_digest = digest(entry["key"])
         found = [issue for issue in self.orca.project_issues(payload["project"], self.workspace)
-                 if key_digest in (issue.get("description") or "")]
+                 if key_digest in self._description(issue)]
         if not found:
             return None, None
         if len(found) > 1:
             raise RefusedBeforeWrite("More than one follow-up issue carries outbox key " + key_digest)
         summary = found[0]
         full = self.orca.issue(summary["identifier"], self.workspace)
+        self._description(full["issue"])
         related = any(relation.get("type") == "related"
                       and (relation.get("relatedIssue") or {}).get("identifier") == payload["related"]
                       for relation in full.get("relations") or [])
         if not related:
             return None, full
         issue = full["issue"]
+        if not self._is_drafted(issue, payload, key_digest):
+            return None, full
         return {"issue_id": issue["id"], "identifier": issue["identifier"], "related": True}, full
 
     def lookup(self, entry):
@@ -321,7 +349,7 @@ class LinearTransport:
         if payload["kind"] != "draft_issue":
             return False
         key_digest = digest(entry["key"])
-        return not any(key_digest in (issue.get("description") or "")
+        return not any(key_digest in self._description(issue)
                        for issue in self.orca.project_issues(payload["project"], self.workspace))
 
     @staticmethod
@@ -336,7 +364,7 @@ class LinearTransport:
 
     def _send_draft(self, entry, payload, found, authorize):
         key_digest = digest(entry["key"])
-        body = (payload["body"].rstrip() + "\n\nContract Master outbox key: " + key_digest + "\n\n"
+        body = (payload["body"].rstrip() + "\n\n" + self.KEY_LINE + key_digest + "\n\n"
                 + self.marker(entry))
         if found is None:
             if authorize is not None:
@@ -353,7 +381,13 @@ class LinearTransport:
                 raise ProviderError("Unreadable create receipt")
             issue_id, identifier = created["id"], created["identifier"]
         else:
-            issue_id, identifier = found["issue"]["id"], found["issue"]["identifier"]
+            issue = found["issue"]
+            identifier = issue["identifier"]
+            if not self._is_drafted(issue, payload, key_digest):
+                raise RefusedBeforeWrite("Issue " + identifier + " carries outbox key " + key_digest
+                                         + " but its title or key line differs from the draft; an operator"
+                                         + " must restore them or delete the issue")
+            issue_id = issue["id"]
         if authorize is not None:
             authorize()
         self.orca.call("linear", "relation", "add", identifier, "--related", payload["related"],

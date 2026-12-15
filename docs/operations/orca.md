@@ -452,7 +452,14 @@ unconfirmed relation write keeps the entry uncertain with the provider's error
 receipt, as does an interrupted entry whose issue exists without the relation: the
 next flush delivers it once the relation is visible; otherwise an operator follows
 the receipt's `writeId`/`nextSteps` or adds the `related` relation by hand, then
-flushes again.
+flushes again. A lone matching issue sent by a flush is adopted or delivered only when
+its title equals the draft's and its description has the exact
+`Contract Master outbox key:` line; otherwise nothing is written and the entry stays
+uncertain with a `RefusedBeforeWrite` receipt naming the issue, until an operator
+restores them (and adds the `related` relation) or deletes the issue. An entry already
+`sending` from an interrupted send whose lookup finds such a mismatched issue keeps its
+existing receipt and stays uncertain. A listing whose description cannot be read is a
+provider fault: the flush writes nothing and no not-sent receipt is issued.
 
 Orca `linear_write_unconfirmed` receipts are preserved as typed error text. Follow
 the returned exact writeId/nextSteps for a bounded replay, or inspect complete
