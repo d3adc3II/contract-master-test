@@ -460,10 +460,35 @@ flushes again. A lone matching issue sent by a flush is adopted or delivered onl
 its title equals the draft's and its description has the exact
 `Contract Master outbox key:` line; otherwise nothing is written and the entry stays
 uncertain with a `RefusedBeforeWrite` receipt naming the issue, until an operator
-restores them (and adds the `related` relation) or deletes the issue. An entry already
-`sending` from an interrupted send whose lookup finds such a mismatched issue keeps its
-existing receipt and stays uncertain. A listing whose description cannot be read is a
-provider fault: the flush writes nothing and no not-sent receipt is issued.
+follows the receipt check below. An entry already `sending` from an interrupted send
+whose lookup finds such a mismatched issue keeps its existing receipt and stays
+uncertain. A listing whose description cannot be read is a provider fault: the flush
+writes nothing and no not-sent receipt is issued.
+
+Before acting on a mismatched issue, an operator reads the entry's saved receipt first:
+
+- A `RefusedBeforeWrite` receipt (`{send_id, error, type: "RefusedBeforeWrite"}`): the
+  operator either restores the issue's title and exact `Contract Master outbox key:`
+  line, adds the `related` relation and flushes again, or deletes the issue. After a
+  delete, the next flush returns the not-sent receipt and, after `recover-not-sent`,
+  creates the issue once.
+- Any receipt other than `RefusedBeforeWrite`, such as a plain `{send_id}` receipt (an
+  interrupted send) or the provider's error receipt (a failed or unconfirmed relation
+  write): the operator never deletes the issue. They restore the title and exact
+  `Contract Master outbox key:` line, add the `related` relation and flush again, or
+  escalate.
+- After restoring a follow-up issue, the operator checks its current task (the active
+  row, else the newest) with `tasks --issue <follow-up>` and `show <task>`, not its
+  Linear status (a person can set Done by hand, and a Done update can still wait in the
+  outbox), and checks again after the next reconciliation. No task yet (for example, the
+  issue still carries `needs-approval`): check again after it is approved and
+  reconciled. An active task is linked at the next reconciliation once the entry is
+  delivered. A task whose `phase` is `done` but has no `followup_of` finished without
+  the link, so the automatic close never ran: the operator escalates it to a person, who
+  checks that the follow-up's merge carries the escalated work and closes the escalated
+  issue and its PR by hand. A linked task's `followup_closure` decides as usual, and any
+  other phase stays with a person. The operator never closes escalated work by hand on
+  their own.
 
 Orca `linear_write_unconfirmed` receipts are preserved as typed error text. Follow
 the returned exact writeId/nextSteps for a bounded replay, or inspect complete
