@@ -53,8 +53,11 @@ class Orca:
             raise ProviderError("Incomplete issue context")
         for section in ("comments", "children", "relations"):
             details = meta.get("sections", {}).get(section, {})
-            complete_key = "mayHaveMore" if section == "children" else "hasMore"
-            complete = details.get(complete_key) is False and details.get("capReached") is False
+            # Orca sets children.mayHaveMore at the depth limit as well as at the cap
+            # (1.4.308). Only the direct children matter here, and capReached is set
+            # whenever any level hit its cap, so for children capReached alone decides.
+            complete = details.get("capReached") is False and (
+                section == "children" or details.get("hasMore") is False)
             if not isinstance(result.get(section), list) or not complete:
                 raise ProviderError("Required issue context is truncated")
         return result

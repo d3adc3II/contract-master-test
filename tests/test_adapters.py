@@ -251,6 +251,64 @@ class AdapterTests(WorkflowFixture):
             def call(self, *args, **kwargs): return {"meta": {"sections": {"comments": {"hasMore": True}}}}
         with self.assertRaises(ContractError): Truncated().issue("i", "w")
 
+    @staticmethod
+    def orca_1_4_308_issue():
+        """Meta observed from `orca linear issue D3S-199 --full` on Orca 1.4.308 (2026-12-15).
+
+        Three levels deep: the depth-2 leaves set children.mayHaveMore although no cap
+        was reached and every level read is complete (contract-master-v92).
+        """
+        return {
+            "issue": {"id": "59ed29d2-db58-4459-8cdd-2098669cd61d", "identifier": "D3S-199"},
+            "comments": [], "children": [{"identifier": "D3S-204", "mayHaveMore": True}],
+            "attachments": [], "relations": [{"type": "blocks"}], "activity": [{}],
+            "meta": {
+                "requested": {"id": "D3S-199", "current": False, "include": {
+                    "comments": True, "children": True, "attachments": True,
+                    "relations": True, "activity": True}, "depth": 2},
+                "partial": False, "includeErrors": [],
+                "sections": {
+                    "comments": {"returned": 0, "cap": 500, "capReached": False, "hasMore": False},
+                    "children": {"returned": 10, "cap": 200, "capReached": False, "mayHaveMore": True},
+                    "attachments": {"returned": 0, "cap": 100, "capReached": False, "hasMore": False},
+                    "relations": {"returned": 1, "cap": 100, "capReached": False, "hasMore": False},
+                    "activity": {"returned": 1, "cap": 250, "capReached": False, "hasMore": False},
+                },
+            },
+        }
+
+    def read_issue(self, result):
+        class Fixed(Orca):
+            def call(self, *args, **kwargs): return result
+        return Fixed().issue("D3S-199", "workspace")
+
+    def test_children_past_the_read_depth_are_complete_without_a_cap(self):
+        """contract-master-v92: Orca 1.4.308 sets mayHaveMore at the depth limit."""
+        result = self.orca_1_4_308_issue()
+        self.assertIs(self.read_issue(result), result)
+
+    def test_children_fail_closed_on_cap_or_missing_cap_flag(self):
+        for value in (True, None):
+            with self.subTest(capReached=value):
+                result = self.orca_1_4_308_issue()
+                children = result["meta"]["sections"]["children"]
+                if value is None:
+                    del children["capReached"]
+                else:
+                    children["capReached"] = value
+                with self.assertRaises(ProviderError): self.read_issue(result)
+        result = self.orca_1_4_308_issue()
+        result["children"] = None
+        with self.assertRaises(ProviderError): self.read_issue(result)
+
+    def test_comments_and_relations_still_need_has_more_and_cap(self):
+        for section in ("comments", "relations"):
+            for key in ("hasMore", "capReached"):
+                with self.subTest(section=section, key=key):
+                    result = self.orca_1_4_308_issue()
+                    result["meta"]["sections"][section][key] = True
+                    with self.assertRaises(ProviderError): self.read_issue(result)
+
     def outbox_count(self):
         with self.manager.store.transaction() as db:
             return db.execute("SELECT COUNT(*) FROM outbox").fetchone()[0]
