@@ -468,9 +468,11 @@ Before acting on a mismatched issue, an operator reads the entry's saved receipt
   line, adds the `related` relation and flushes again, or deletes the issue. After a
   delete, the next flush returns the not-sent receipt and, after `recover-not-sent`,
   creates the issue once.
-- A plain `{send_id}` receipt (an interrupted send): the operator never deletes the
-  issue. They restore the title and exact `Contract Master outbox key:` line, add the
-  `related` relation and flush again, or escalate.
+- Any receipt other than `RefusedBeforeWrite`, such as a plain `{send_id}` receipt (an
+  interrupted send) or the provider's error receipt (a failed or unconfirmed relation
+  write): the operator never deletes the issue. They restore the title and exact
+  `Contract Master outbox key:` line, add the `related` relation and flush again, or
+  escalate.
 - After restoring a follow-up issue, if that issue is already Done, its task completed
   without the link, so the escalated issue and its PR were not closed automatically;
   the operator closes them by hand.
