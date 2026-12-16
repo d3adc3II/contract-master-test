@@ -32,7 +32,7 @@ every gate is in [history](history.md#pilot-gate-evidence-to-2026-12-06).
    model identity, and configure runner isolation. **Status:** done; workers run as
    `worker` on `alma-worker` since 2026-12-06 (D3S-160), probe Dispatch
    `ctx_05bbeaea27f2` ([evidence](runner-verification.md#alma-worker-probe-2026-12-06)).
-   `rh1-d3` is the rollback until 2026-12-20 ([HANDOFF](HANDOFF.md)).
+   `rh1-d3` was retired on 2026-12-16 ([worker host](worker-host.md#previous-host-rh1-d3)).
 4. Recheck Linear context completeness and project pagination after any Orca upgrade.
    Unknown relation shapes fail closed. **Status:** last rechecked 2026-11-26 on Orca
    1.4.274; recheck after the next upgrade.

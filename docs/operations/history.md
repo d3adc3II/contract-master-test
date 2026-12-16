@@ -281,6 +281,17 @@ pinned context and not on the startup reading list.
 - Local recovery: `.state/linear-audit/HANDOFF.md`, evidence manifest, settings
   screenshots and manager outbox preserve the result through Linear outages.
 
+## After 2026-12-06
+
+- **2026-12-16: RH1 retired** on the owner's word, four days before the rollback window
+  ended (plan step 5 of [cutover-alma-worker](../plans/cutover-alma-worker.md)). Removed
+  environment `rh1-d3`, the `rh1-d3-tunnel` unit, the `rh1-worker` SSH alias and key on
+  RH3; `d3-worker-orca` and its drop-in, `~/worker`, `~/.orca-serve` and both backup
+  tarballs on RH1; and the RH3 key from RH1's `authorized_keys` (login now refused).
+  Two server trees under `~/.orca-serve` were root-owned from an earlier upgrade and
+  needed `sudo rm`. The owner's own `orca-serve.service` on RH1 stays. Open: the owner
+  revokes the worker's OpenRouter key and closes D3S-153.
+
 ## Pilot gate evidence (to 2026-12-06)
 
 1. Human reviews/merges the bootstrap. Record the reviewed master SHA, create a

@@ -340,8 +340,8 @@ run on the Orca server of the AlmaLinux worker VM, as the unprivileged Linux use
 reaches the server through the `alma-worker-tunnel` user unit (RH3 `127.0.0.1:6793` to
 the VM's `127.0.0.1:6792`, as the forward-only `courier` account). It copies pinned
 context in to `/srv/orca-context` and collects output commits by full SHA, both as
-`courier` (exact commands in the worker host doc). The previous host `rh1-d3` stays
-paired as the rollback until RH1 is released.
+`courier` (exact commands in the worker host doc). The previous host `rh1-d3` was
+retired on 2026-12-16.
 
 **Route (Orca 1.4.274 and later): place the worker with `--on <environment>`.** The Run,
 Task and mailbox stay on the coordinator's own Orca; only the worker lives on the server,
