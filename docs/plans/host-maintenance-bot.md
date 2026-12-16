@@ -1,7 +1,8 @@
 # Host maintenance: Orca drift and dependency updates
 
 Manual manager change (`docs/policies/superpowers.md`, "Manual manager changes").
-Status: proposed (revised 2026-12-10). Nothing here has run. Tracking issue: D3S-187.
+Status: in progress (revised 2026-12-16). Part A (D3S-189) and Part D (D3S-188) are merged;
+Part A2 was redesigned without RH1, which was retired on 2026-12-16. Tracking issue: D3S-187.
 
 Revision note: the first draft proposed a custom advisory bot that parsed manifests,
 created `needs-approval` Linear issues and ordered cross-repository bumps as a
@@ -31,7 +32,8 @@ dependency bumps are ad hoc.
   checks at the exact head, Antigravity review, `d3hl-codex` approval and merge.
 - **Goal:** detected Orca app and skills drift is applied by a scripted upgrade
   automation (Part A2): skills automatically at a quiet hour, the app after one owner
-  approval per version, RH1 first, with preflight and rollback.
+  approval per version, alma-worker first (through pve-orchenv), then RH3, with
+  preflight and rollback.
 - **Non-goal:** a new bot, any bot writing Linear, or an LLM worker running a host
   upgrade. `workflow.md` changes only by the one ownership row in Part A2.
 - **Non-goal:** cross-repository cascades. Revisit only when an internal
@@ -59,7 +61,8 @@ Only contract-master registers a `governance_review` block.
 
 - Extend the `ops` mode of [`scripts/bot_precheck.py`](../../scripts/bot_precheck.py):
   add a finding per skill that `orca skills update --all --dry-run --json` would change,
-  locally and over the RH1 hop, and a finding for host version skew. Same state file,
+  locally, and a finding for host version skew (RH1 dropped on retirement; the
+  alma-worker version finding is added by Part A2). Same state file,
   same exit codes, same tests style (injected runner, no Orca in tests).
 - Ops watch's prompt adds the skills findings to the daily "Orca versions per host"
   line. Ops watch still only reports; it never starts the upgrade.
@@ -71,10 +74,30 @@ The owner wants detected drift applied by automation, not by hand. A bot cannot 
 Orca cannot survive an Orca restart), so the upgrade is a deterministic script started
 by one Orca automation. No LLM runs the upgrade.
 
-- **Script** `scripts/orca_upgrade.py`, stdlib, injected runner, codifying the manual
-  [upgrade plan](orca-upgrade-rh1-rh3.md): freeze, back up, RH1 canary, RH3, skills,
-  unfreeze. Modes `--skills` and `--app`; `--dry-run` prints the steps and changes
-  nothing.
+Revised 2026-12-16 (owner chose option 1): RH1, the original canary, is retired. Two
+hosts remain, owned differently:
+
+| Host | Orca | Who changes its version |
+|---|---|---|
+| alma-worker (worker VM) | headless `orca-worker.service`; `orca status --environment alma-worker --json` reports `runtime.appVersion` and `remoteUpdateSupport: manual-service-update-required` | pve-orchenv: `worker_host_orca_version` in `ansible/roles/worker_host/vars/main.yml`, applied by the owner (`worker_action=configure`) |
+| ntnsg-rh3 (coordinator) | desktop app `orca-ide`, Orca serve, CLI shim | this script |
+
+alma-worker stays the canary, but the script never touches it: a script upgrade would be
+reverted by the next pve-orchenv configure. The VM is upgraded first through
+pve-orchenv (a person's PR, or Renovate's once Part B covers that pin), with a VM
+snapshot as its rollback. The script then upgrades RH3 only once alma-worker already
+runs the target version and is healthy. Observed 2026-12-16: both hosts report 1.4.311
+while pve-orchenv still pins 1.4.281, so the pin must be brought up to date before the
+first app run.
+
+- **Script** `scripts/orca_upgrade.py`, stdlib, injected runner, codifying the RH3
+  phase of the manual [upgrade plan](orca-upgrade-rh1-rh3.md): freeze, back up, RH3,
+  skills, unfreeze. Modes `--skills` and `--app`; `--dry-run` prints the steps and
+  changes nothing. It never connects to alma-worker except for read-only status.
+- **Ops watch (extends Part A):** `scripts/bot_precheck.py ops` adds a read-only
+  alma-worker finding from `orca status --environment alma-worker --json`: its
+  `appVersion`, skew against RH3, and a mismatch with the pve-orchenv pin when a local
+  pve-orchenv checkout is readable. An unreachable server is a finding, not an error.
 - **Trigger:**
   - Skills: an automation runs `--skills` at a quiet hour (weekdays 03:00 SGT) when
     Ops watch's state shows pending skill updates. No approval: low risk, and
@@ -85,26 +108,31 @@ by one Orca automation. No LLM runs the upgrade.
 - **Preflight (refuse and report on any):** a live turn lease; any active or
   unverified worker; a task in `verifying` or `awaiting_review` with a step in
   flight; a governance record mid-merge; Ops watch `doctor` blockers; less than the
-  required free disk for the backup.
+  required free disk for the backup. `--app` also refuses unless alma-worker reports
+  the target version (`orca status --environment alma-worker --json`), is reachable,
+  and a probe Dispatch to it has passed since its upgrade (recorded by the person who
+  applied the pve-orchenv change, as in the manual plan's Gate 2).
 - **Freeze:** disable the coordinator automation for the run and re-enable it only on
   success; on failure it stays disabled and Ops watch reports.
-- **RH1 first (canary):** swap `/opt/contract-master-worker/orca-app`, keep
-  `orca-app.before-<version>` as the rollback copy, restart `d3-worker-orca` and
-  `cm-worker-orca`, health-check (version, `rh1-d3` endpoint answers, probe that the
-  sandbox paths survived). Needs a narrow `sudoers` rule on RH1 for exactly these
-  commands; no general sudo.
-- **RH3 second:** the upgrade restarts Orca serve, which runs the automation itself,
+- **alma-worker first (canary, outside the script):** bump the pve-orchenv pin, the
+  owner applies it, then check `orca project setups --environment alma-worker --json`
+  (repo ids can change after an upgrade; worker-host.md) and run one probe Dispatch
+  from RH3. Rollback: the VM snapshot, or the previous pin re-applied. No sudo rule is
+  needed anywhere: RH3 runs as its own user and alma-worker is changed only by
+  pve-orchenv.
+- **RH3:** the upgrade restarts Orca serve, which runs the automation itself,
   so the RH3 phase runs detached (`systemd-run --user` transient unit) and writes its
   result to `~/.local/state/contract-master/orca-upgrade.json`. Ops watch reads it on
   its next run. Health checks: `orca --version`, `python3 -m contract_master doctor`,
   serve up, the GNOME keyring D-Bus bus reachable for Antigravity.
-- **Rollback:** any failed health check restores the `before-<version>` copy on that
-  host, restarts, and leaves the coordinator frozen for a person.
+- **Rollback:** a failed RH3 health check restores RH3's `before-<version>` copy,
+  restarts, and leaves the coordinator frozen for a person. alma-worker is never rolled
+  back by the script.
 - **Skills lock:** if `skills-lock.json` in contract-master changes, the script writes
   nothing to `main`; Ops watch reports it and a person opens a governance PR.
 - **Policy change (manual manager change):** orca.md "Advisory bots" and the
   ownership table in `workflow.md` gain one row: the Orca upgrade automation may change
-  the Orca app and skills on the two registered hosts, only through
+  the Orca app and skills on the coordinator host (RH3) only, only through
   `scripts/orca_upgrade.py`, only after its preflight. The guard is unchanged: the
   script is not a Claude session.
 
@@ -177,12 +205,16 @@ bumps come only as Renovate PRs (Part C) or from a person.
 2. **Part A**: tests in `tests/test_bot_precheck.py` for skills and skew findings first,
    then the change; full suite passes; update orca.md "Advisory bots" (Ops watch row).
 3. **Part A2** (after Part A): tests first in `tests/test_orca_upgrade.py`: each
-   preflight refusal; RH1 failure rolls back and never touches RH3; RH3 failure rolls
-   back and leaves the coordinator frozen; skills mode never touches the app;
-   `--dry-run` changes nothing; state file written on every outcome. Then the script,
-   the RH1 `sudoers` rule (reviewed by a person), the automations, the policy rows,
-   `tests/test_docs.py` assertions. First live use: `--dry-run`, then one skills run,
-   then the next app version with the owner watching.
+   preflight refusal, including `--app` refusing while alma-worker is behind the target
+   version, unreachable or without a passed probe; the script never runs a mutating
+   command against alma-worker; RH3 failure rolls back and leaves the coordinator
+   frozen; skills mode never touches the app; `--dry-run` changes nothing; state file
+   written on every outcome. Tests in `tests/test_bot_precheck.py` for the alma-worker
+   version and skew findings. Then the script, the automations, the policy rows,
+   `tests/test_docs.py` assertions. Before the first app run, a person brings the
+   pve-orchenv pin up to the version alma-worker runs. First live use: `--dry-run`,
+   then one skills run, then the next app version with the owner watching:
+   alma-worker through pve-orchenv and a probe first, then `--app` on RH3.
 4. **Part B**: owner creates the Renovate App and removes `pnpm-lock.yaml` / updates
    `AGENTS.md` in `action1-dashboard`; write one Linear task per repository for
    `renovate.json`; create the Orca automation; after one weekly run, every repository
@@ -208,12 +240,13 @@ bumps come only as Renovate PRs (Part C) or from a person.
 - A Renovate PR touching any file outside `allowed_paths`, or with a non-Renovate
   commit, is never merged by automation.
 - Skills updates apply at the quiet hour only after preflight passes; an app
-  upgrade runs only after the owner's approval, RH1 first, and a failed health check
-  rolls that host back and leaves the coordinator frozen.
+  upgrade runs only after the owner's approval and only once alma-worker already runs
+  the target version, and a failed RH3 health check rolls RH3 back and leaves the
+  coordinator frozen. The script never changes alma-worker.
 - The full suite passes.
 
 ## Open points for the owner
 
 - Renovate App name, and whether it is installed on both orgs (d3-corp, d3hl).
-- The exact RH1 `sudoers` rule for the upgrade script, and whether the RH3 desktop
-  app (`orca-ide`) can be upgraded unattended at all.
+- Whether the RH3 desktop app (`orca-ide`) can be upgraded unattended at all. (The
+  RH1 `sudoers` question was dropped with RH1 on 2026-12-16.)
