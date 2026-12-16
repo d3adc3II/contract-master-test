@@ -85,4 +85,6 @@ The contract-master smoke task covers only its own repository.
 5. After 14 days without rollback and on the owner's word: `orca environment rm
    --environment rh1-d3`, release RH1, revoke RH1's OpenRouter key and the RH3→RH1 SSH
    key, delete `~/backups/cm-worker-home-2026-11-26.tgz` on RH1. **Done 2026-12-16**
-   (owner's word, before the window ended; the D3S-160 backup tarball was deleted too).
+   (owner's word, before the window ended; the D3S-160 backup tarball was deleted too),
+   except the OpenRouter key: its revocation in the OpenRouter dashboard is still open
+   for the owner.

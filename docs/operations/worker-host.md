@@ -257,8 +257,8 @@ retired on 2026-12-16 on the owner's word, four days before the rollback window 
   (including the worker's OpenRouter credential) deleted; the backups
   `cm-worker-home-2026-11-26.tgz` and `rh1-worker-d3s160-2026-12-06.tgz` deleted; the
   RH3 key removed from `d3`'s `authorized_keys`, so RH3 can no longer log in to RH1.
-- The worker's OpenRouter key itself is revoked by the owner in the OpenRouter
-  dashboard.
+- Open: the worker's OpenRouter key is not revoked yet. The owner revokes it in the
+  OpenRouter dashboard (HANDOFF).
 
 RH1 still runs the owner's own Orca server (`orca-serve.service`, port 6768), which is
 not part of contract-master. Probe evidence stays in
