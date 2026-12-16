@@ -126,8 +126,9 @@ first app run.
   adds the matching evidence section to runner-verification.md, as for earlier
   probes. `--record-probe` reads the isolation JSON without modifying it and
   refuses to record a pass if the result is missing, malformed, belongs to a
-  different Dispatch or environment, or its isolation flag is anything other
-  than JSON `true`. Preflight reads the record and refuses unless the probe passed, its
+  different Dispatch or environment, or its isolation flag or
+  `endpoint_reachable_from_rh3` is anything other than JSON `true` (an endpoint that
+  was down makes the result inconclusive, never a pass). Preflight reads the record and refuses unless the probe passed, its
   `appVersion` and pin version both equal the target, alma-worker still reports that
   version, and the pin commit is the one pve-orchenv's `main` holds now. A missing,
   unreadable or older record is a refusal. (The manual plan's Gate 2 checks the server
@@ -255,7 +256,7 @@ bumps come only as Renovate PRs (Part C) or from a person.
    pve-orchenv pin, with its `WORKER_ORCA_URL` and `WORKER_ORCA_SHA256`, up to the
    version alma-worker runs. Tests also cover `--record-probe`: it reads every field
    from read-only sources and writes only the probe record. Cover missing, malformed,
-   mismatched, and failed isolation results. First live use: `--dry-run`,
+   mismatched, failed and inconclusive (endpoint down) isolation results. First live use: `--dry-run`,
    then one skills run, then the next app version with the owner watching:
    alma-worker through pve-orchenv and a probe first, then `--app` on RH3.
 4. **Part B**: owner creates the Renovate App and removes `pnpm-lock.yaml` / updates
