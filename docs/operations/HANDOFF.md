@@ -5,7 +5,7 @@ lives in Linear and the manager database.
 
 ## Running
 
-- Coordinator: automation `c0e63d16-…` on ntnsg-rh3, enabled, `0 12-20/2 * * *` SGT (one turn a day, later ticks retry),
+- Coordinator: automation `c0e63d16-…` on ntnsg-rh3, enabled, `0 12-20/2 * * *` SGT (up to two turns a day, later ticks retry),
   agent `claude` ([orca.md](orca.md)). `doctor`: no blockers; outbox fully delivered.
 - Workers: DeepSeek via OpenCode `opencode2` on `alma-worker` ([worker host](worker-host.md)).
 - Verification: Antigravity; `codex-verify` falls back on quota after its proof; `d3hl-codex` merges.
