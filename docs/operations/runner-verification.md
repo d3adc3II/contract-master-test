@@ -163,6 +163,25 @@ top-level worktree of contract-master at `7a54a65`. Both started on their own
     removed.
 - Both workers were released. The probe worktrees stay on the VM.
 
+## alma-worker upgrade probe isolation result
+
+For the planned Part A2 upgrade workflow, the RH3 probe harness runs fixed,
+non-interactive isolation checks in the dispatched worker's execution context
+before release. It checks that coordinator credential locations and the manager
+database are inaccessible, coordinator credential variables are absent, and the
+private coordinator endpoint is unreachable. Checks report only outcomes, with
+no credential values. The harness derives the result from the check outcomes.
+Worker agent reports and the operator's evidence notes are outside this path.
+
+Once the checks finish, the harness atomically writes
+`~/.local/state/contract-master/probe-isolation/<dispatch-id>.json` on RH3 in a
+coordinator-owned directory outside worker-writable mounts. The harness gets the
+Dispatch ID and environment from Orca's dispatch receipt. The JSON contains
+`dispatch_id`, `environment` (expected `alma-worker`), and the boolean
+`coordinator_credentials_blocked`, which is true only when every required check
+confirms isolation. A failed or inconclusive check cannot produce a passing
+result. `--record-probe <dispatch-id>` uses this file as a read-only source.
+
 ## alma-worker OpenCode Go probe (2026-12-08)
 
 After pve-orchenv D3S-182 (merged `01ca47b`) pinned `opencode-go/deepseek-v4.1-flash` in

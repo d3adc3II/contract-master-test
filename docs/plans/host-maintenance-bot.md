@@ -116,12 +116,18 @@ first app run.
   Dispatch passes, with `scripts/orca_upgrade.py --record-probe <dispatch-id>`; the
   script fills every field from read-only sources, never from the person's input:
   the Dispatch id, its final status and finish time (Orca orchestration, read-only),
-  the runner probe result (model, coordinator credentials blocked, worker released;
-  as in [runner verification](../operations/runner-verification.md)), alma-worker's
+  the runner probe result (model and worker release per
+  [runner verification](../operations/runner-verification.md), and
+  `coordinator_credentials_blocked` from the
+  [Dispatch isolation result](../operations/runner-verification.md#alma-worker-upgrade-probe-isolation-result)),
+  alma-worker's
   `appVersion` at record time, and the pve-orchenv pin it follows
   (`worker_host_orca_version` and the pve-orchenv commit that set it). The person also
   adds the matching evidence section to runner-verification.md, as for earlier
-  probes. Preflight reads the record and refuses unless the probe passed, its
+  probes. `--record-probe` reads the isolation JSON without modifying it and
+  refuses to record a pass if the result is missing, malformed, belongs to a
+  different Dispatch or environment, or its isolation flag is anything other
+  than JSON `true`. Preflight reads the record and refuses unless the probe passed, its
   `appVersion` and pin version both equal the target, alma-worker still reports that
   version, and the pin commit is the one pve-orchenv's `main` holds now. A missing,
   unreadable or older record is a refusal. (The manual plan's Gate 2 checks the server
@@ -133,10 +139,14 @@ first app run.
      file, `WORKER_ORCA_URL` and `WORKER_ORCA_SHA256` together: the URL contains the
      pinned version (`validate.yml` requires it) and the checksum is that artifact's
      64-character lowercase SHA-256. A pin without both is not applied.
-  2. Before the owner applies it, the person confirms no Dispatch is active on
-     alma-worker (`orca orchestration` lists none running and the manager shows no
-     active or unverified worker) and freezes the coordinator automation, so no turn
-     can start one mid-upgrade. Take the VM snapshot.
+  2. Before applying the change, the owner disables the coordinator automation and
+     keeps it disabled through the canary probe. Follow the manual upgrade plan's
+     Step 0.5 freeze checks, using `alma-worker` as the worker environment. Wait for
+     any in-flight coordinator turn to finish, confirm no turn lease or dispatched
+     coordinator run remains, and drain and settle existing Dispatches. Check both
+     Orca servers and confirm the manager shows no active or unverified workers.
+     If any Dispatch state is unknown, stop and follow the interruption procedure
+     in Step 0.5. Take the rollback VM snapshot after these checks pass.
   3. The owner applies it (`worker_action=configure`); then check
      `orca project setups --environment alma-worker --json` (repo ids can change after
      an upgrade; worker-host.md), run one probe Dispatch from RH3 and write the probe
@@ -244,7 +254,8 @@ bumps come only as Renovate PRs (Part C) or from a person.
    `tests/test_docs.py` assertions. Before the first app run, a person brings the
    pve-orchenv pin, with its `WORKER_ORCA_URL` and `WORKER_ORCA_SHA256`, up to the
    version alma-worker runs. Tests also cover `--record-probe`: it reads every field
-   from read-only sources and writes nothing else. First live use: `--dry-run`,
+   from read-only sources and writes only the probe record. Cover missing, malformed,
+   mismatched, and failed isolation results. First live use: `--dry-run`,
    then one skills run, then the next app version with the owner watching:
    alma-worker through pve-orchenv and a probe first, then `--app` on RH3.
 4. **Part B**: owner creates the Renovate App and removes `pnpm-lock.yaml` / updates
