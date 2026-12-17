@@ -7,6 +7,7 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from contract_master.contracts import ROOT
 
@@ -33,7 +34,7 @@ class Host:
     """A fake RH3: answers read commands from `answers` and keeps the coordinator's enabled flag."""
 
     def __init__(self, **overrides):
-        self.enabled, self.calls, self.on_disable = True, [], None
+        self.enabled, self.calls, self.on_disable, self.show_fails = True, [], None, False
         self.answers = {
             "turn-check": {"free": True},
             "doctor": {"blockers": []},
@@ -62,6 +63,8 @@ class Host:
                 self.on_disable(self)
             return {"automation": {"enabled": self.enabled}}
         if "automations show" in joined:
+            if self.show_fails and self.edits():
+                raise subprocess.TimeoutExpired(argv, 50)
             return {"automation": {"enabled": self.enabled}}
         for key, value in self.answers.items():
             if key in joined:
@@ -85,10 +88,10 @@ class GateCase(unittest.TestCase):
         record = {"dispatch_id": DISPATCH, "passed": True, "app_version": NEW, "pin_version": NEW, "pin_commit": SHA}
         (self.dir / "alma-worker-probe.json").write_text(json.dumps({**record, **changes}))
 
-    def main(self, host, *argv, free=10 ** 12):
+    def main(self, host, *argv, free=10 ** 12, run=None):
         out = io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
-            code = gate.main([*argv, "--state-dir", str(self.dir)], run=host, free=lambda: free)
+            code = gate.main([*argv, "--state-dir", str(self.dir)], run=run or host, restore=host, free=lambda: free)
         return code, json.loads(out.getvalue())
 
     def state(self):
@@ -168,6 +171,11 @@ class CheckTests(GateCase):
         self.assertEqual(self.main(host, "check", "--target", NEW)[1]["reasons"],
                          ["worker ctx_2 on rh3 is running/None"])
 
+    def test_an_old_unfinished_run_on_a_later_page_refuses(self):
+        host = Host(**{"automations runs": {"runs": [{"status": "completed"}], "nextCursor": "older"}})
+        host.answers = {"--cursor older": {"runs": [{"status": "dispatched"}], "nextCursor": None}, **host.answers}
+        self.assertEqual(self.main(host, "check", "--target", NEW)[1]["reasons"], ["coordinator run dispatched"])
+
     def test_low_disk_refuses(self):
         code, result = self.main(Host(), "check", "--target", NEW, free=10 ** 8)
         self.assertEqual(code, 1)
@@ -200,7 +208,8 @@ class FreezeTests(GateCase):
         self.assertFalse(host.enabled)
         self.assertEqual(len(host.edits()), 1)
         self.assertIn(gate.COORDINATOR, host.edits()[0])
-        self.assertEqual((self.state()["outcome"], self.state()["frozen"], self.state()["target"]), ("frozen", True, NEW))
+        self.assertEqual((self.state()["outcome"], self.state()["frozen"]), ("frozen", True))
+        self.assertEqual(self.state()["target"], NEW)
 
     def test_refused_freeze_leaves_the_coordinator_enabled(self):
         host = Host(**{"turn-check": FAILED})
@@ -225,6 +234,26 @@ class FreezeTests(GateCase):
         self.assertEqual((code, result["reasons"]), (1, ["task t1 is awaiting_review"]))
         self.assertTrue(host.enabled)
         self.assertFalse(self.state()["frozen"])
+
+    def test_spent_time_budget_after_the_freeze_still_enables_the_coordinator(self):
+        host = Host()
+
+        def run(argv, text=False):
+            if not host.enabled:
+                raise TimeoutError("budget spent")
+            return host(argv, text)
+
+        self.assertEqual(self.main(host, "freeze", "--target", NEW, run=run)[0], 1)
+        self.assertTrue(host.enabled)
+        self.assertEqual((self.state()["outcome"], self.state()["frozen"]), ("refused", False))
+
+    def test_freeze_that_cannot_be_undone_says_so_and_stays_recorded(self):
+        host = Host()
+        host.show_fails = True
+        code, result = self.main(host, "freeze", "--target", NEW)
+        self.assertEqual(code, 1)
+        self.assertTrue(any("coordinator may still be disabled" in reason for reason in result["reasons"]), result)
+        self.assertEqual((self.state()["outcome"], self.state()["frozen"]), ("failed", True))
 
     def test_coordinator_disabled_by_someone_else_refuses(self):
         host = Host()
@@ -295,6 +324,25 @@ class UnfreezeTests(GateCase):
         self.assertEqual(self.main(host, "unfreeze", "--target", OLD)[0], 0)
         self.assertTrue(host.enabled)
 
+    def test_unconfirmed_enable_is_recorded_and_a_second_unfreeze_settles_it(self):
+        host = self.frozen()
+        host.show_fails = True
+        code, result = self.main(host, "unfreeze", "--target", NEW)
+        self.assertEqual(code, 1)
+        self.assertIn("run unfreeze again", result["reasons"][0])
+        self.assertEqual((self.state()["outcome"], self.state()["frozen"]), ("failed", True))
+        host.show_fails = False
+        self.assertEqual(self.main(host, "unfreeze", "--target", NEW)[0], 0)
+        self.assertEqual((self.state()["outcome"], self.state()["frozen"]), ("done", False))
+
+    def test_unsaved_result_after_enabling_says_the_coordinator_is_enabled(self):
+        host = self.frozen()
+        with mock.patch.object(gate, "write", side_effect=OSError(28, "No space left")):
+            code, result = self.main(host, "unfreeze", "--target", NEW)
+        self.assertEqual(code, 1)
+        self.assertIn("coordinator is enabled", result["reasons"][0])
+        self.assertTrue(host.enabled)
+
     def test_unfreeze_never_enables_what_the_gate_did_not_freeze(self):
         host = Host()
         host.enabled = False
@@ -311,7 +359,8 @@ class RecordProbeTests(GateCase):
     def isolation(self, **changes):
         folder = self.dir / "probe-isolation"
         folder.mkdir(exist_ok=True)
-        result = {"dispatch_id": DISPATCH, "environment": "alma-worker", "checked_at": "2026-12-20T01:59:00Z", "app_version": NEW,
+        result = {"dispatch_id": DISPATCH, "environment": "alma-worker", "checked_at": "2026-12-20T01:59:00Z",
+                  "app_version": NEW,
                   "endpoint_reachable_from_rh3": True, "coordinator_credentials_blocked": True}
         (folder / (DISPATCH + ".json")).write_text(json.dumps({**result, **changes}))
 
@@ -339,7 +388,8 @@ class RecordProbeTests(GateCase):
         for changes in ({"dispatch_id": "ctx_ffffffffffff"}, {"environment": "rh3"},
                         {"coordinator_credentials_blocked": False}, {"coordinator_credentials_blocked": "true"},
                         {"endpoint_reachable_from_rh3": False}, {"endpoint_reachable_from_rh3": 1},
-                        {"app_version": OLD}, {"app_version": None}, {"checked_at": "yesterday"}, {"checked_at": "2026-12-20T01:59:00"},
+                        {"app_version": OLD}, {"app_version": None}, {"checked_at": "yesterday"},
+                        {"checked_at": "2026-12-20T01:59:00"},
                         {"checked_at": "2026-12-19T23:59:00Z"}):
             with self.subTest(changes=changes):
                 self.isolation(**changes)

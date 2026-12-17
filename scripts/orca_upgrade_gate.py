@@ -28,6 +28,7 @@ import bot_precheck as precheck  # noqa: E402
 
 COORDINATOR, WORKER = precheck.COORDINATOR, precheck.WORKER
 BUDGET_SECONDS = 600
+RESTORE_SECONDS = 60  # per command that puts the coordinator back, however long the checks took
 MIN_FREE_BYTES = 2 * 1024 ** 3  # the AppImage twice (about 600 MB) plus the state backup
 MAX_PAGES = 50
 FINISHED_RUNS = ("completed", "failed", "dispatch_failed", "cancelled", "canceled")
@@ -56,8 +57,8 @@ def moment(text):
 
 
 class Gate:
-    def __init__(self, run, free, directory):
-        self.run, self.free = run, free
+    def __init__(self, run, restore, free, directory):
+        self.run, self.restore, self.free = run, restore, free
         self.state_path = directory / "orca-upgrade.json"
         self.probe_path = directory / "alma-worker-probe.json"
         self.isolation = directory / "probe-isolation"
@@ -75,21 +76,27 @@ class Gate:
         return []
 
     def runs(self):
-        rows = self.orca("automations", "runs", "--id", COORDINATOR, "--limit", "20", "--json")["runs"]
+        rows = [row for page in self.pages("automations", "runs", "--id", COORDINATOR) for row in page["runs"]]
         return ["coordinator run " + str(row["status"]) for row in rows
                 if row["status"] not in FINISHED_RUNS and not str(row["status"]).startswith("skipped_")]
 
-    def worker_rows(self, *where):
-        rows, cursor = [], []
+    def pages(self, *command):
+        cursor = []
         for _ in range(MAX_PAGES):
-            page = self.orca("orchestration", "worker-list", *where, "--limit", "100", "--json", *cursor)
+            page = self.orca(*command, "--limit", "100", "--json", *cursor)
+            yield page
+            if not page.get("nextCursor"):
+                return
+            cursor = ["--cursor", page["nextCursor"]]
+        raise ValueError("too many pages: " + " ".join(command[:2]))
+
+    def worker_rows(self, *where):
+        rows = []
+        for page in self.pages("orchestration", "worker-list", *where):
             if page["scope"]["source"] != "all":
                 raise ValueError("worker list is not for every Run")
             rows += page["workers"]
-            if not page.get("nextCursor"):
-                return rows
-            cursor = ["--cursor", page["nextCursor"]]
-        raise ValueError("too many pages of workers")
+        return rows
 
     def unsettled(self, host, rows):
         """A reported result settles a Dispatch; a stopped or abandoned one needs proof of exit."""
@@ -183,13 +190,15 @@ class Gate:
         write(self.state_path, {"target": target, "outcome": outcome, "frozen": frozen, "reasons": list(reasons),
                                 "at": datetime.now().astimezone().isoformat(timespec="seconds")})
 
-    def enabled(self):
-        return self.orca("automations", "show", COORDINATOR, "--json")["automation"]["enabled"]
+    def enabled(self, run=None):
+        show = [precheck.orca(), "automations", "show", COORDINATOR, "--json"]
+        return (run or self.run)(show)["automation"]["enabled"]
 
     def switch(self, on):
-        self.orca("automations", "edit", COORDINATOR, "--enabled" if on else "--disabled", "--json")
-        if self.enabled() is not on:
-            raise Refused("coordinator automation did not become " + ("enabled" if on else "disabled"))
+        run = self.restore if on else self.run
+        run([precheck.orca(), "automations", "edit", COORDINATOR, "--enabled" if on else "--disabled", "--json"])
+        if self.enabled(run) is not on:
+            raise RuntimeError("coordinator automation did not become " + ("enabled" if on else "disabled"))
 
     def freeze(self, target):
         state, enabled = self.state(), self.enabled()
@@ -204,12 +213,21 @@ class Gate:
             self.save(target, "refused", False, reasons)
             return reasons
         self.save(target, "frozen", True)  # before the change, so an interrupted freeze can be undone
-        self.switch(False)
-        reasons = self.check(target)  # a turn may have started, or run to its end, since the first check
+        # A turn may have started, or run to its end, since the first check.
+        reasons = self.reasons([("coordinator not disabled", self.disable, ())]) or self.check(target)
         if reasons:
-            self.switch(True)
-            self.save(target, "refused", False, reasons)
+            try:
+                self.switch(True)
+            except UNREADABLE as exc:
+                reasons.append("coordinator may still be disabled, enable it by hand: " + repr(exc)[:200])
+                self.save(target, "failed", True, reasons)
+            else:
+                self.save(target, "refused", False, reasons)
         return reasons
+
+    def disable(self):
+        self.switch(False)
+        return []
 
     def health(self, target):
         status = self.orca("status", "--json")
@@ -230,8 +248,17 @@ class Gate:
         if reasons:
             self.save(target, "failed", True, reasons)
             return reasons
-        self.switch(True)
-        self.save(target, "done", False)
+        try:
+            self.switch(True)
+        except UNREADABLE as exc:
+            reasons = ["RH3 is healthy but the coordinator is not confirmed enabled; run unfreeze again: "
+                       + repr(exc)[:200]]
+            self.save(target, "failed", True, reasons)
+            return reasons
+        try:
+            self.save(target, "done", False)
+        except OSError as exc:
+            return ["the coordinator is enabled, but the result was not saved; run unfreeze again: " + repr(exc)[:200]]
         return []
 
     def record_probe(self, dispatch):
@@ -272,7 +299,7 @@ def write(path, data):
     temporary.replace(path)
 
 
-def main(argv=None, run=None, free=None):
+def main(argv=None, run=None, restore=None, free=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     commands = parser.add_subparsers(dest="command", required=True)
     for name in ("check", "freeze", "unfreeze", "record-probe"):
@@ -285,7 +312,9 @@ def main(argv=None, run=None, free=None):
     args = parser.parse_args(argv)
     deadline = time.monotonic() + BUDGET_SECONDS
     run = run or (lambda argv, text=False: precheck.run_command(argv, deadline, text))
-    gate = Gate(run, free or (lambda: shutil.disk_usage("/opt/orca").free), Path(args.state_dir))
+    restore = restore or (
+        lambda argv, text=False: precheck.run_command(argv, time.monotonic() + RESTORE_SECONDS, text))
+    gate = Gate(run, restore, free or (lambda: shutil.disk_usage("/opt/orca").free), Path(args.state_dir))
     try:
         if args.command == "record-probe":
             reasons = gate.record_probe(args.dispatch)
