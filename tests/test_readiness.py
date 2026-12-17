@@ -103,5 +103,14 @@ class ReadinessTests(unittest.TestCase):
                      "bootserver/answer/pyproject.toml", "bootserver/answer/requirements.txt"):
             self.assertFalse(within(path, scope), path)
 
+    def test_renovate_config_is_in_task_scope_for_product_repositories_only(self):
+        # One config file per product repository (D3S-190). The other locations Renovate
+        # reads stay out of scope, so there is one place to review.
+        for repo_id, policy in self.registry["repositories"].items():
+            scope = policy["allowed_scope"]
+            self.assertEqual(within("renovate.json", scope), repo_id != "d3hl/contract-master", repo_id)
+            for path in ("renovate.json5", ".renovaterc", ".renovaterc.json", ".github/renovate.json"):
+                self.assertFalse(within(path, scope), repo_id + " " + path)
+
 if __name__ == "__main__":
     unittest.main()
