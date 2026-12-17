@@ -47,6 +47,13 @@ class OrcaUpgradeGateDocsTests(unittest.TestCase):
         self.assertIn("scripts/orca_upgrade_gate.py", read("docs/plans/host-maintenance-bot.md"))
 
 
+class RenovateRunnerDocsTests(unittest.TestCase):
+    def test_orca_md_says_how_it_runs_and_what_it_cannot_do(self):
+        text = flat(read("docs/operations/orca.md"))
+        self.assertIn("scripts/renovate_run.py --live", text)
+        self.assertIn("cannot push code or open a pull request", text)
+
+
 class VerifierDocsTests(unittest.TestCase):
     def test_coordinator_prompt_runs_antigravity_through_the_wrapper(self):
         prompt = section("Verification")

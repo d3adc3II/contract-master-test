@@ -192,6 +192,7 @@ first gated upgrade.
 - **Runner:** self-hosted Renovate on ntnsg-rh3, started by one Orca automation
   (weekly), so Orca stays the only scheduler and no code goes to a hosted service.
   Pin the Renovate version.
+  Design: [Renovate runner](renovate-runner.md).
 - **Per repository `renovate.json`,** added by a normal Linear task in that repository:
   - `dependencyDashboardApproval: true` for all updates at first: Renovate lists drift
     on its dashboard issue in the product repository and opens nothing.
@@ -287,7 +288,3 @@ bumps come only as Renovate PRs (Part C) or from a person.
   coordinator, and only once alma-worker runs the target version and is probed. A failed
   health check leaves the coordinator frozen. The gate never changes alma-worker.
 - The full suite passes.
-
-## Open points for the owner
-
-- Renovate App name, and whether it is installed on both orgs (d3-corp, d3hl).
