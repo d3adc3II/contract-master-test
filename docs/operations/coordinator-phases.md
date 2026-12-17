@@ -15,6 +15,10 @@ A PR labelled `owner-merge` is recorded `ineligible` with "Owner merges this PR"
 person merges it. Do not review, merge or escalate it; it returns to `verifying` on
 the first scan after the label is removed.
 
+A record whose `kind` is `dependency_review` is a Renovate PR in a product repository
+(`docs/policies/workflow.md`, "Dependency PRs"). It takes the same steps below, in a checkout
+of that repository. Its first "changes" verdict escalates: a person decides.
+
 For each `verifying` governance record, run `review-inspect` in a clean checkout of the
 exact head, have Antigravity judge it with `antigravity-verify` (or `codex-verify` when
 it defers; see "Independent verification" in the Orca coordination doc), then record

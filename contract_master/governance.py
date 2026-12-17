@@ -1,4 +1,5 @@
-"""Governance review of manually opened registry/doc PRs; no Linear or task writes."""
+"""Review of PRs that are not Linear tasks: a person's registry/doc PRs (`governance_review`) and
+Renovate's dependency PRs (`dependency_review`, D3S-191). No Linear or task writes."""
 import base64
 import copy
 import json
@@ -20,6 +21,23 @@ REGISTRY_PATH = "config/registry.json"
 MAX_PAGES = 100
 # A person's PR with this label is theirs to merge; governance review skips it.
 OWNER_MERGE_LABEL = "owner-merge"
+KINDS = ("governance_review", "dependency_review")
+RENOVATE_BRANCH = "renovate/"
+# GitHub's own committer account for commits an App creates through the API.
+GITHUB_COMMITTER = "web-flow"
+MAX_PR_COMMITS = 250  # GitHub lists no more than this for one PR
+
+
+def review_kind(repo):
+    """The review block a repository registers, or None; governance and dependency review never mix."""
+    found = [kind for kind in KINDS if repo.get(kind)]
+    if len(found) > 1:
+        raise ContractError("A repository cannot register both " + " and ".join(KINDS))
+    return found[0] if found else None
+
+
+def enabled_for(repo, kind):
+    return (repo.get(kind) or {}).get("enabled") is True
 
 
 def git_run(root, *args):
@@ -27,42 +45,46 @@ def git_run(root, *args):
 
 
 def policy(registry, repo_id):
-    """Return the enabled, well-formed governance block or raise a specific refusal."""
+    """Return the enabled, well-formed review block or raise a specific refusal."""
     repo = (registry.get("repositories") or {}).get(repo_id)
     if not repo:
         raise ContractError("Repository " + repo_id + " is not registered")
-    block = repo.get("governance_review")
-    if not block:
-        raise ContractError("Repository " + repo_id + " has no governance_review block")
+    kind = review_kind(repo)
+    if not kind:
+        raise ContractError("Repository " + repo_id + " has no governance_review or dependency_review block")
+    block, name = repo[kind], kind.split("_")[0].capitalize()
     if not isinstance(block, dict):
-        raise ContractError("Governance block for " + repo_id + " is not an object")
+        raise ContractError(name + " block for " + repo_id + " is not an object")
     if block.get("enabled") is not True:
-        raise ContractError("Governance review is disabled for " + repo_id)
+        raise ContractError(name + " review is disabled for " + repo_id)
     authors = block.get("authors")
     if not isinstance(authors, list) or not authors:
-        raise ContractError("Governance block for " + repo_id + " needs authors")
+        raise ContractError(name + " block for " + repo_id + " needs authors")
     for author in authors:
         if (not isinstance(author, dict) or not isinstance(author.get("login"), str)
                 or not author["login"] or not isinstance(author.get("type"), str) or not author["type"]):
-            raise ContractError("Governance author for " + repo_id + " needs login and type")
+            raise ContractError(name + " author for " + repo_id + " needs login and type")
     paths = block.get("allowed_paths")
     if not isinstance(paths, list) or not paths:
-        raise ContractError("Governance block for " + repo_id + " needs allowed_paths")
+        raise ContractError(name + " block for " + repo_id + " needs allowed_paths")
     for path in paths:
         try:
             safe_path(path)
         except ContractError as exc:
-            raise ContractError("Governance allowed path for " + repo_id + " is invalid: " + str(exc)) from None
+            raise ContractError(name + " allowed path for " + repo_id + " is invalid: " + str(exc)) from None
     fields = block.get("registry_fields")
-    if not isinstance(fields, list) or not fields or not all(isinstance(f, str) and f for f in fields):
-        raise ContractError("Governance block for " + repo_id + " needs registry_fields")
+    if kind == "dependency_review":
+        if any(author["type"] != "Bot" for author in authors):
+            raise ContractError(name + " author for " + repo_id + " must be a Bot")
+    elif not isinstance(fields, list) or not fields or not all(isinstance(f, str) and f for f in fields):
+        raise ContractError(name + " block for " + repo_id + " needs registry_fields")
     checks = block.get("checks")
     if not isinstance(checks, list) or not checks:
-        raise ContractError("Governance block for " + repo_id + " needs checks")
+        raise ContractError(name + " block for " + repo_id + " needs checks")
     known = repo.get("checks") or {}
     for check_id in checks:
         if check_id not in known:
-            raise ContractError("Governance check " + str(check_id) + " is not registered for " + repo_id)
+            raise ContractError(name + " check " + str(check_id) + " is not registered for " + repo_id)
     return block
 
 
@@ -85,6 +107,31 @@ def changed_paths(pull, rest_files):
             or declared >= 3000 or declared != len(rest_files)):
         raise ProviderError("Incomplete PR file list")
     return paths
+
+
+def pr_commits(pull, commits):
+    """The PR's whole commit list ending at its head, or raise: a partial list could hide a person's commit."""
+    declared = pull.get("commits")
+    if (not isinstance(commits, list) or not commits or not all(isinstance(item, dict) for item in commits)
+            or not isinstance(declared, int) or isinstance(declared, bool)
+            or declared >= MAX_PR_COMMITS or declared != len(commits)
+            or commits[-1].get("sha") != pull["head"]["sha"]):
+        raise ProviderError("Incomplete PR commit list")
+    return commits
+
+
+def foreign_commit(commits, authors):
+    """The first commit GitHub does not prove one of `authors` made, or None.
+
+    An author name can be forged; GitHub signs only what an App or a person created through it, so a
+    commit counts only with the Bot as author, GitHub as committer and a verified signature."""
+    for item in commits:
+        author, committer = item.get("author") or {}, item.get("committer") or {}
+        verification = (item.get("commit") or {}).get("verification") or {}
+        if ((author.get("login"), author.get("type")) not in authors
+                or committer.get("login") != GITHUB_COMMITTER or verification.get("verified") is not True):
+            return str(item.get("sha"))
+    return None
 
 
 def registry_changes(base, head, fields):
@@ -112,7 +159,7 @@ def registry_changes(base, head, fields):
         for key in sorted(set(old) | set(new)):
             if old.get(key) == new.get(key):
                 continue
-            if key == "governance_review" or key not in fields:
+            if key in KINDS or key not in fields:
                 raise ContractError("Registry change to " + repo + "." + key + " needs a human merge")
             changes.append({"repo": repo, "field": key, "before": old.get(key), "after": new.get(key)})
     return sorted(changes, key=lambda item: (item["repo"], item["field"]))
@@ -139,6 +186,17 @@ def criteria(changed_files, changes, check_ids):
     if changes:
         values.append("Documentation matches the registry change")
     return sorted(values)
+
+
+def dependency_criteria(changed_files, check_ids):
+    """Deterministic acceptance criteria for the independent review of a Renovate PR."""
+    return sorted([
+        "Changed files stay within the dependency allowed paths: " + ", ".join(sorted(changed_files)),
+        "Trusted-base checks pass at the exact head: " + ", ".join(sorted(check_ids)),
+        "Every change is a dependency version or lockfile update: no script, tool setting or other field changes",
+        "Lockfile entries match the manifest, keep integrity hashes and add no new registry, git, URL or file source",
+        "The release notes, read as data, name no breaking change that affects how this repository uses the dependency",
+    ])
 
 
 class _GovernanceMergeHooks:
@@ -204,17 +262,20 @@ class Governance:
         key = repo_id + "#" + str(pull["number"])
         head = pull["head"]["sha"]
         names = sorted(files)
+        kind = review_kind(self.registry["repositories"][repo_id])
         history = list((old or {}).get("history") or [])
         if not history or history[-1].get("head_sha") != head:
             history.append({"head_sha": head, "base_sha": base_sha, "at": self.clock()})
         elif history[-1].get("base_sha") != base_sha:
             history[-1] = dict(history[-1], base_sha=base_sha)
         return {
-            "key": key, "repo": repo_id, "number": pull["number"],
+            "key": key, "kind": kind, "repo": repo_id, "number": pull["number"],
             "url": pull.get("html_url") or pull.get("url"),
             "author": (pull.get("user") or {}).get("login"),
             "base_sha": base_sha, "head_sha": head, "merge_base_sha": merge_base_sha, "files": names,
-            "changes": changes, "criteria": criteria(names, changes, block["checks"]),
+            "changes": changes,
+            "criteria": (dependency_criteria(names, block["checks"]) if kind == "dependency_review"
+                         else criteria(names, changes, block["checks"])),
             "checks": checks, "policy_digest": digest(block), "phase": phase,
             "verification": None,
             "changes_verdicts": (old or {}).get("changes_verdicts", 0),
@@ -223,7 +284,9 @@ class Governance:
             "history": history,
         }
 
-    def _eligibility(self, repo, block, pull, files, head_registry, merge_base_registry):
+    def _eligibility(self, repo, block, pull, files, head_registry, merge_base_registry, commits):
+        dependency = review_kind(repo) == "dependency_review"
+        authors = [(a["login"], a["type"]) for a in block["authors"]]
         labels = pull.get("labels")
         if isinstance(labels, list) and any(
                 isinstance(label, dict) and label.get("name") == OWNER_MERGE_LABEL
@@ -236,18 +299,27 @@ class Governance:
         if ((pull.get("head") or {}).get("repo") or {}).get("full_name") != github_app.repo_name(repo["url"]):
             return "Fork PRs are not eligible", None
         user = pull.get("user") or {}
-        if (user.get("login"), user.get("type")) not in [(a["login"], a["type"]) for a in block["authors"]]:
+        if (user.get("login"), user.get("type")) not in authors:
             return "Author not allowed", None
         slug = ((repo.get("github_apps") or {}).get("merge") or {}).get("slug")
         if slug and user.get("login") == slug + "[bot]":
             return "The merge App cannot author a governance PR", None
+        if dependency:
+            if not str(pull["head"].get("ref")).startswith(RENOVATE_BRANCH):
+                return "Head branch is not a Renovate branch", None
+            foreign = foreign_commit(commits, authors)
+            if foreign:
+                return "Commit " + foreign + " is not proven to be Renovate's", None
         for name in files:
             try:
                 allowed = within(name, block["allowed_paths"])
             except ContractError as exc:
                 return str(exc), None
             if not allowed:
-                return "Changed file is outside the governance allowed paths: " + name, None
+                return ("Changed file is outside the " + ("dependency" if dependency else "governance")
+                        + " allowed paths: " + name), None
+        if dependency:
+            return None, []
         changes = []
         if REGISTRY_PATH in files:
             if head_registry is None:
@@ -294,12 +366,14 @@ class Governance:
             self._save(db, record)
 
     def intake(self, lease, repo_id, pull, files, base_sha, head_registry=None,
-               merge_base_registry=None, merge_base_sha=None):
+               merge_base_registry=None, merge_base_sha=None, commits=None):
         """Record eligibility and the trusted-base policy snapshot, or refuse to record."""
         if not isinstance(files, list) or not all(isinstance(path, str) and path for path in files):
             raise ContractError("Governance intake requires a list of changed paths")
         block = policy(self.registry, repo_id)
         repo = self.registry["repositories"][repo_id]
+        if review_kind(repo) == "dependency_review" and not commits:
+            raise ContractError("Dependency intake requires the PR's commits")
         checks = self._snapshot(repo_id, block)
         key = repo_id + "#" + str(pull["number"])
         with self.store.transaction() as db:
@@ -333,7 +407,7 @@ class Governance:
                 self._save(db, record)
                 return record
             reason, changes = self._eligibility(repo, block, pull, files, head_registry,
-                                                merge_base_registry)
+                                                merge_base_registry, commits)
             if reason:
                 record = self._new_record(block, repo_id, pull, files, base_sha, old, "ineligible",
                                           reason, [], checks, merge_base_sha)
@@ -348,7 +422,9 @@ class Governance:
             return record
 
     def verify(self, lease, key, result):
-        """Record the verifier's evidence; a second changes verdict escalates the record."""
+        """Record the verifier's evidence; a second changes verdict escalates the record.
+
+        Renovate cannot act on corrections, so for its PRs the first one already goes to a person."""
         validate("governance-verification", result)
         with self.store.transaction() as db:
             self._require(db, lease)
@@ -383,7 +459,8 @@ class Governance:
                 record["phase"] = "awaiting_merge"
             else:
                 record["changes_verdicts"] = record.get("changes_verdicts", 0) + 1
-                record["phase"] = ("escalated" if record["changes_verdicts"] >= 2
+                limit = 1 if record.get("kind") == "dependency_review" else 2
+                record["phase"] = ("escalated" if record["changes_verdicts"] >= limit
                                    else "changes_requested")
             self._save(db, record)
             return record
@@ -599,6 +676,9 @@ class GitHubReader:
     def files(self, repo, number):
         return self._paged("repos/" + repo + "/pulls/" + str(number) + "/files")
 
+    def commits(self, repo, number):
+        return self._paged("repos/" + repo + "/pulls/" + str(number) + "/commits")
+
     def content(self, repo, path, ref):
         quoted = urllib.parse.quote(ref, safe="")
         value = self.api("repos/" + repo + "/contents/" + path + "?ref=" + quoted)
@@ -638,67 +718,87 @@ def _registry_at(reader, name, ref):
         raise ProviderError("Registry at " + ref + " is not valid JSON") from None
 
 
-def _scan_inputs(reader, name, full, tip):
-    files = reader.files(name, full["number"])
-    paths = changed_paths(full, files)
+def _scan_pull(engine, reader, lease, repo_id, repo, name, number, tip):
+    """Read one PR and record it; None for a product repository's PR that is not Renovate's."""
+    full = reader.pull(name, number)
+    dependency = review_kind(repo) == "dependency_review"
+    if dependency and not engine.get(repo_id + "#" + str(number)):
+        # Task and people's PRs in a product repository have their own path: no record for them.
+        user = full.get("user") or {}
+        if not any((a["login"], a["type"]) == (user.get("login"), user.get("type"))
+                   for a in repo["dependency_review"]["authors"]):
+            return None
+    paths = changed_paths(full, reader.files(name, number))
     merge_base_sha = reader.compare(name, tip, full["head"]["sha"])
-    head_registry = merge_base_registry = None
-    if REGISTRY_PATH in paths:
-        head_registry = _registry_at(reader, name, full["head"]["sha"])
-        merge_base_registry = _registry_at(reader, name, merge_base_sha)
-    return paths, head_registry, merge_base_registry, merge_base_sha
+    inputs = {"merge_base_sha": merge_base_sha}
+    if dependency:
+        inputs["commits"] = pr_commits(full, reader.commits(name, number))
+    elif REGISTRY_PATH in paths:
+        inputs["head_registry"] = _registry_at(reader, name, full["head"]["sha"])
+        inputs["merge_base_registry"] = _registry_at(reader, name, merge_base_sha)
+    return engine.intake(lease, repo_id, full, paths, tip, **inputs)
+
+
+SCAN_ERRORS = (ProviderError, ContractError, KeyError, TypeError, AttributeError, IndexError)
+
+
+def _scan_repository(engine, reader, lease, repo_id, repo, name, tip):
+    """Scan one repository's open PRs and its open records; one bad PR never stops the scan."""
+    results, numbers = [], set()
+
+    def add(number):
+        try:
+            if number is None:
+                raise ProviderError("Malformed pull request")
+            record = _scan_pull(engine, reader, lease, repo_id, repo, name, number, tip)
+            if record:
+                results.append(record)
+        except SCAN_ERRORS as exc:
+            results.append({"repo": repo_id, "number": number, "retry": True, "error": str(exc)})
+
+    for pull in reader.open_pulls(name):
+        number = pull.get("number") if isinstance(pull, dict) else None
+        numbers.add(number)
+        add(number)
+    for record in engine.list():
+        if (record["repo"] == repo_id and record["phase"] not in FINAL + ("closed",)
+                and not record.get("closed_at") and record["number"] not in numbers):
+            add(record["number"])
+    return results
 
 
 def scan(engine, reader, registry, lease, root_ok):
-    """Scan every enabled governance repository; one bad PR never stops the scan."""
+    """Scan every repository with an enabled review block.
+
+    Governance repositories come first: their tip must be this checkout, which is what makes its registry
+    trusted. A product repository has its own tip, so it relies on that proof."""
     results = []
-    for repo_id, repo in registry["repositories"].items():
-        block = repo.get("governance_review")
-        if not block or block.get("enabled") is not True:
-            continue
+    repos = registry["repositories"].items()
+    governed = [(repo_id, repo) for repo_id, repo in repos if enabled_for(repo, "governance_review")]
+    products = [(repo_id, repo) for repo_id, repo in repos if enabled_for(repo, "dependency_review")]
+    for repo_id, repo in governed:
         policy(registry, repo_id)
         name = github_app.repo_name(repo["url"])
         tip = reader.base_tip(name, github_app.base_branch(repo))
         if not root_ok(tip):
             raise ContractError("Checkout HEAD is not the base branch tip for " + repo_id)
-        numbers = set()
-        for pull in reader.open_pulls(name):
-            number = pull.get("number") if isinstance(pull, dict) else None
-            try:
-                if number is None:
-                    raise ProviderError("Malformed pull request")
-                numbers.add(number)
-                full = reader.pull(name, number)
-                paths, head_registry, merge_base_registry, merge_base_sha = _scan_inputs(
-                    reader, name, full, tip)
-                results.append(engine.intake(lease, repo_id, full, paths, tip,
-                                             head_registry=head_registry,
-                                             merge_base_registry=merge_base_registry,
-                                             merge_base_sha=merge_base_sha))
-            except (ProviderError, ContractError, KeyError, TypeError, AttributeError, IndexError) as exc:
-                results.append({"number": number, "retry": True, "error": str(exc)})
-        for record in engine.list():
-            if record["repo"] != repo_id or record["phase"] in FINAL:
-                continue
-            if record["phase"] == "closed" or record.get("closed_at"):
-                continue
-            if record["number"] in numbers:
-                continue
-            try:
-                full = reader.pull(name, record["number"])
-                paths, head_registry, merge_base_registry, merge_base_sha = _scan_inputs(
-                    reader, name, full, tip)
-                results.append(engine.intake(lease, repo_id, full, paths, tip,
-                                             head_registry=head_registry,
-                                             merge_base_registry=merge_base_registry,
-                                             merge_base_sha=merge_base_sha))
-            except (ProviderError, ContractError, KeyError, TypeError, AttributeError, IndexError) as exc:
-                results.append({"number": record["number"], "retry": True, "error": str(exc)})
+        results += _scan_repository(engine, reader, lease, repo_id, repo, name, tip)
+    if products and not governed:
+        raise ContractError("Dependency review needs a governance repository that proves the registry is trusted")
+    for repo_id, repo in products:
+        policy(registry, repo_id)
+        name = github_app.repo_name(repo["url"])
+        try:
+            tip = reader.base_tip(name, github_app.base_branch(repo))
+            results += _scan_repository(engine, reader, lease, repo_id, repo, name, tip)
+        except SCAN_ERRORS as exc:
+            results.append({"repo": repo_id, "number": None, "retry": True, "error": str(exc)})
     return {"records": results}
 
 
-def _merged_commits(store):
-    """Merged commits already recorded by the governance path and by Codex task merges."""
+def _merged_commits(store, repo_id):
+    """Merged commits already recorded by the review path and by Codex task merges, and this repository's
+    recorded PR numbers: another repository's PR may carry the same number."""
     with store.transaction(write=False) as db:
         reviews = [json.loads(row[0]) for row in db.execute("SELECT data FROM pr_reviews")]
         tasks = [json.loads(row[0]) for row in db.execute("SELECT data FROM tasks")]
@@ -714,7 +814,7 @@ def _merged_commits(store):
         if isinstance(commit, str) and commit:
             task_merges[commit] = record
     numbers = {record.get("number") for record in reviews
-               if isinstance(record.get("number"), int)}
+               if isinstance(record.get("number"), int) and record.get("repo") == repo_id}
     return governance_merges, task_merges, numbers
 
 
@@ -733,7 +833,7 @@ def _gap_status(engine, reader, repo_id, name, head, tip):
         parent = parents[0] if isinstance(parents, list) and parents else None
         sha = parent.get("sha") if isinstance(parent, dict) else None
     complete = sha == head
-    governance_merges, task_merges, numbers = _merged_commits(engine.store)
+    governance_merges, task_merges, numbers = _merged_commits(engine.store, repo_id)
     human, direct = [], []
     for commit in chain:
         commit_sha = commit.get("sha")

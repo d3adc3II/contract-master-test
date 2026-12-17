@@ -245,6 +245,14 @@ has approved a first `--live` run and that run passed.
 If one listed repository is missing from the App's installation, GitHub refuses the token for
 that whole organization (422) and the report says so.
 
+### Merging Renovate's pull requests
+
+Repositories with an enabled `dependency_review` block (only `subscription-tracker` so far)
+merge Renovate's PRs through the `review-*` steps
+([workflow](../policies/workflow.md#dependency-prs), D3S-191). Nothing opens such a PR yet:
+the runner's token stays read-only and its forced settings keep every update behind dashboard
+approval. Opening them is a separate, owner-approved rollout step, after the dashboards exist.
+
 ## Durable authority
 
 The manager SQLite database is local to one coordinator host, with WAL, full

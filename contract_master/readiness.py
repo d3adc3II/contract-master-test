@@ -23,8 +23,8 @@ def report(registry):
         if not policy.get("merge_identity"):
             blockers.append(repo_id + ": create the Codex GitHub merge identity and record merge_identity")
         blockers.extend(repo_id + ": " + problem for problem in github_app.problems(policy))
-        block = policy.get("governance_review")
-        if block is not None and not (isinstance(block, dict) and block.get("enabled") is False):
+        blocks = [policy[kind] for kind in governance.KINDS if policy.get(kind) is not None]
+        if any(not (isinstance(block, dict) and block.get("enabled") is False) for block in blocks):
             try:
                 governance.policy(registry, repo_id)
             except ContractError as exc:

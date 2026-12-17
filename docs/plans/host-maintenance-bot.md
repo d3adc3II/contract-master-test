@@ -225,6 +225,15 @@ merge them. Add a third path modelled on governance review (`governance.py`):
   data), `review-verify`, `review-merge` as `d3hl-codex`, `review-confirm` by Claude.
   A moved head resets the record; a human `CHANGES_REQUESTED` vetoes.
 - No Linear writes for these records, as for governance PRs.
+- Decided while building (2026-12-18): every commit must carry GitHub's own signature for the
+  Bot, because an author name can be forged; a product repository's tip is its own, so
+  `review-scan` first proves the registry checkout through the governance repository; other
+  people's PRs there get no record; the first "changes" verdict escalates, because Renovate
+  cannot act on corrections; a repository registers one review block, never both.
+- Only subscription-tracker registers the block at first. Before the rollout, the runner
+  (`config/renovate-runner.json`, `scripts/renovate_run.py`) needs a token that may push
+  branches and open PRs for that repository only, and its forced dashboard approval lifted
+  for the patch/minor group there.
 
 ### Part D — `allowed_scope` for major bumps
 

@@ -514,6 +514,23 @@
       "dependency_versions": {
         "node": "22.23.2"
       },
+      "dependency_review": {
+        "enabled": true,
+        "authors": [
+          {
+            "login": "d3hl-renovate[bot]",
+            "type": "Bot"
+          }
+        ],
+        "allowed_paths": [
+          "package.json",
+          "package-lock.json"
+        ],
+        "checks": [
+          "test",
+          "typecheck"
+        ]
+      },
       "runner_config": "config/deepseek-runner.json",
       "linear_label": "repo:subscription-tracker"
     }
