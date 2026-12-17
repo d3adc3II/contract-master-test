@@ -1,0 +1,365 @@
+"""scripts/orca_upgrade_gate.py: checks and coordinator freeze around the OrcaUP swap (D3S-192)."""
+import contextlib
+import importlib.util
+import io
+import json
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+from contract_master.contracts import ROOT
+
+SPEC = importlib.util.spec_from_file_location("orca_upgrade_gate", ROOT / "scripts/orca_upgrade_gate.py")
+gate = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(gate)
+
+OLD, NEW = "1.4.311", "1.4.315"
+SHA = "a" * 40
+DISPATCH = "ctx_0123456789ab"
+FAILED = subprocess.CalledProcessError(1, "command")
+
+
+def worker(state="succeeded", liveness="exited", **extra):
+    return {"dispatchId": "ctx_1", "state": state, "liveness": liveness, **extra}
+
+
+def status(version, **runtime):
+    return {"runtime": {"state": "ready", "reachable": True, "connectionState": "connected",
+                        "appVersion": version, **runtime}, "graph": {"state": "ready"}}
+
+
+class Host:
+    """A fake RH3: answers read commands from `answers` and keeps the coordinator's enabled flag."""
+
+    def __init__(self, **overrides):
+        self.enabled, self.calls, self.on_disable = True, [], None
+        self.answers = {
+            "turn-check": {"free": True},
+            "doctor": {"blockers": []},
+            "turn-brief": {"complete": True, "tasks": [], "reviews": []},
+            "orca --version": OLD + "\n",
+            "orca status --json": status(OLD),
+            "orca status --environment alma-worker": status(NEW),
+            "automations runs": {"runs": [{"status": "completed"}, {"status": "skipped_precheck"}]},
+            "worker-list --limit 100 --json": {"scope": {"source": "all"}, "workers": [worker()]},
+            "worker-list --on alma-worker": {"scope": {"source": "all"}, "workers": [worker(liveness="unverifiable")]},
+            "worker-show --dispatch " + DISPATCH + " --json": {
+                "dispatchId": DISPATCH, "server": "alma-worker", "state": "succeeded", "asOf": "2026-12-20T02:00:00Z"},
+            "worker-show --dispatch " + DISPATCH + " --environment": {
+                "dispatchId": DISPATCH, "state": "succeeded", "terminalState": "released"},
+            "commits?path=": [{"sha": SHA, "commit": {"committer": {"date": "2026-12-20T00:00:00Z"}}}],
+            "contents/": 'worker_host_orca_version: "' + NEW + '"\n',
+        }
+        self.answers.update(overrides)
+
+    def __call__(self, argv, text=False):
+        joined = " ".join(argv)
+        self.calls.append(joined)
+        if "automations edit" in joined:
+            self.enabled = "--enabled" in argv
+            if not self.enabled and self.on_disable:
+                self.on_disable(self)
+            return {"automation": {"enabled": self.enabled}}
+        if "automations show" in joined:
+            return {"automation": {"enabled": self.enabled}}
+        for key, value in self.answers.items():
+            if key in joined:
+                if isinstance(value, Exception):
+                    raise value
+                return value
+        raise AssertionError("unexpected command: " + joined)
+
+    def edits(self):
+        return [call for call in self.calls if "automations edit" in call]
+
+
+class GateCase(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.dir = Path(directory.name)
+        self.probe()
+
+    def probe(self, **changes):
+        record = {"dispatch_id": DISPATCH, "passed": True, "app_version": NEW, "pin_version": NEW, "pin_commit": SHA}
+        (self.dir / "alma-worker-probe.json").write_text(json.dumps({**record, **changes}))
+
+    def main(self, host, *argv, free=10 ** 12):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+            code = gate.main([*argv, "--state-dir", str(self.dir)], run=host, free=lambda: free)
+        return code, json.loads(out.getvalue())
+
+    def state(self):
+        return json.loads((self.dir / "orca-upgrade.json").read_text())
+
+
+class CheckTests(GateCase):
+    def test_clean_host_passes_and_changes_nothing(self):
+        host = Host()
+        before = sorted(path.name for path in self.dir.iterdir())
+        self.assertEqual(self.main(host, "check", "--target", NEW), (0, {"ok": True, "reasons": []}))
+        self.assertEqual(host.edits(), [])
+        self.assertEqual(sorted(path.name for path in self.dir.iterdir()), before)
+
+    def test_each_refusal(self):
+        task = {"id": "t1", "phase": "verifying"}
+        open_worker = {"scope": {"source": "all"}, "workers": [worker("running", "live")]}
+        cases = {
+            "turn lease": {"turn-check": FAILED},
+            "doctor: registry unreadable": {"doctor": {"blockers": ["registry unreadable"]}},
+            "brief incomplete": {"turn-brief": {"complete": False, "tasks": [], "reviews": []}},
+            "task t1 is verifying": {"turn-brief": {"complete": True, "tasks": [task], "reviews": []}},
+            "task t1 is implementing": {"turn-brief": {
+                "complete": True, "tasks": [{**task, "phase": "implementing"}], "reviews": []}},
+            "task t1 is awaiting_review": {"turn-brief": {
+                "complete": True, "tasks": [{**task, "phase": "awaiting_review"}], "reviews": []}},
+            "review x#1 is awaiting_merge": {"turn-brief": {
+                "complete": True, "tasks": [], "reviews": [{"key": "x#1", "phase": "awaiting_merge"}]}},
+            "coordinator run dispatched": {"automations runs": {"runs": [{"status": "dispatched"}]}},
+            "coordinator run something_new": {"automations runs": {"runs": [{"status": "something_new"}]}},
+            "worker ctx_1 on rh3 is running/live": {"worker-list --limit 100 --json": open_worker},
+            "worker ctx_1 on alma-worker is running/live": {"worker-list --on alma-worker": open_worker},
+            "worker ctx_1 on rh3 is abandoned/unverifiable": {"worker-list --limit 100 --json": {
+                "scope": {"source": "all"}, "workers": [worker("abandoned", "unverifiable")]}},
+            "workers on rh3 unreadable": {"worker-list --limit 100 --json": FAILED},
+            "workers on alma-worker unreadable": {"worker-list --on alma-worker": {
+                "scope": {"source": "bound"}, "workers": []}},
+            "rh3 already runs " + NEW: {"orca --version": NEW + "\n"},
+            "alma-worker runs " + OLD: {"orca status --environment alma-worker": status(OLD)},
+            "alma-worker unreachable": {"orca status --environment alma-worker": status(NEW, reachable=False)},
+            "alma-worker status unreadable": {"orca status --environment alma-worker": FAILED},
+            "pve-orchenv pin unreadable": {"commits?path=": FAILED},
+            "probe pin_commit": {"commits?path=": [
+                {"sha": "b" * 40, "commit": {"committer": {"date": "2026-12-20T00:00:00Z"}}}]},
+        }
+        for reason, answers in cases.items():
+            with self.subTest(reason=reason):
+                code, result = self.main(Host(**answers), "check", "--target", NEW)
+                self.assertEqual(code, 1)
+                self.assertTrue(any(item.startswith(reason) for item in result["reasons"]), result["reasons"])
+
+    def test_settled_workers_with_a_stale_terminal_do_not_refuse(self):
+        rows = [worker("succeeded", "unverifiable", terminalState="retained"), worker("failed", "unverifiable"),
+                worker("stopped"), worker("abandoned")]
+        host = Host(**{"worker-list --limit 100 --json": {"scope": {"source": "all"}, "workers": rows}})
+        self.assertEqual(self.main(host, "check", "--target", NEW)[0], 0)
+
+    def test_a_later_page_of_workers_is_read(self):
+        host = Host(**{
+            "--cursor next": {"scope": {"source": "all"}, "workers": [worker("running", "live")]}})
+        host.answers = {"--cursor next": host.answers.pop("--cursor next"), **host.answers}
+        host.answers["worker-list --limit 100 --json"] = {
+            "scope": {"source": "all"}, "workers": [], "nextCursor": "next"}
+        self.assertEqual(self.main(host, "check", "--target", NEW)[1]["reasons"],
+                         ["worker ctx_1 on rh3 is running/live"])
+
+    def test_rh3_copy_of_an_alma_worker_record_defers_to_alma_worker(self):
+        copy = worker("abandoned", None, host="alma-worker")
+        mine = {"scope": {"source": "all"}, "workers": [copy]}
+        proof = {"scope": {"source": "all"}, "workers": [worker("abandoned", "exited")]}
+        host = Host(**{"worker-list --limit 100 --json": mine, "worker-list --on alma-worker": proof})
+        self.assertEqual(self.main(host, "check", "--target", NEW)[0], 0)
+
+    def test_rh3_copy_unknown_to_alma_worker_still_refuses(self):
+        copy = {**worker("running", None, host="alma-worker"), "dispatchId": "ctx_2"}
+        host = Host(**{"worker-list --limit 100 --json": {"scope": {"source": "all"}, "workers": [copy]}})
+        self.assertEqual(self.main(host, "check", "--target", NEW)[1]["reasons"],
+                         ["worker ctx_2 on rh3 is running/None"])
+
+    def test_low_disk_refuses(self):
+        code, result = self.main(Host(), "check", "--target", NEW, free=10 ** 8)
+        self.assertEqual(code, 1)
+        self.assertTrue(result["reasons"][0].startswith("low disk"), result)
+
+    def test_probe_record_must_match(self):
+        for field, value in (("passed", "true"), ("app_version", OLD), ("pin_version", OLD), ("pin_commit", "c" * 40)):
+            with self.subTest(field=field):
+                self.probe(**{field: value})
+                code, result = self.main(Host(), "check", "--target", NEW)
+                self.assertEqual(code, 1)
+                self.assertTrue(result["reasons"][0].startswith("probe " + field), result)
+
+    def test_missing_or_malformed_probe_record_refuses(self):
+        path = self.dir / "alma-worker-probe.json"
+        for text in ("{not json", "[]", None):
+            with self.subTest(text=text):
+                path.unlink() if text is None else path.write_text(text)
+                code, result = self.main(Host(), "check", "--target", NEW)
+                self.assertEqual((code, result["reasons"]), (1, ["probe record missing or unreadable"]))
+
+    def test_target_must_be_a_version(self):
+        self.assertEqual(self.main(Host(), "check", "--target", "latest")[0], 1)
+
+
+class FreezeTests(GateCase):
+    def test_freeze_disables_the_coordinator_and_records_it(self):
+        host = Host()
+        self.assertEqual(self.main(host, "freeze", "--target", NEW)[0], 0)
+        self.assertFalse(host.enabled)
+        self.assertEqual(len(host.edits()), 1)
+        self.assertIn(gate.COORDINATOR, host.edits()[0])
+        self.assertEqual((self.state()["outcome"], self.state()["frozen"], self.state()["target"]), ("frozen", True, NEW))
+
+    def test_refused_freeze_leaves_the_coordinator_enabled(self):
+        host = Host(**{"turn-check": FAILED})
+        self.assertEqual(self.main(host, "freeze", "--target", NEW)[0], 1)
+        self.assertEqual(host.edits(), [])
+        self.assertEqual((self.state()["outcome"], self.state()["frozen"]), ("refused", False))
+
+    def test_turn_that_starts_during_the_freeze_undoes_it(self):
+        host = Host()
+        host.on_disable = lambda h: h.answers.update({"turn-check": FAILED})
+        code, result = self.main(host, "freeze", "--target", NEW)
+        self.assertEqual(code, 1)
+        self.assertTrue(result["reasons"][0].startswith("turn lease"))
+        self.assertTrue(host.enabled)
+        self.assertEqual((self.state()["outcome"], self.state()["frozen"]), ("refused", False))
+
+    def test_coordinator_disabled_by_someone_else_refuses(self):
+        host = Host()
+        host.enabled = False
+        code, result = self.main(host, "freeze", "--target", NEW)
+        self.assertEqual((code, result["reasons"]), (1, ["coordinator is already disabled, and not by this gate"]))
+        self.assertEqual(host.edits(), [])
+
+    def test_freeze_again_for_the_same_target_passes_and_for_another_refuses(self):
+        host = Host()
+        self.main(host, "freeze", "--target", NEW)
+        self.assertEqual(self.main(host, "freeze", "--target", NEW)[0], 0)
+        self.assertEqual(len(host.edits()), 1)
+        self.assertEqual(self.main(host, "freeze", "--target", "1.4.316")[0], 1)
+        self.assertEqual((self.state()["frozen"], self.state()["target"]), (True, NEW))
+        self.assertFalse(host.enabled)
+
+    def test_refused_second_freeze_keeps_the_first_one(self):
+        host = Host()
+        self.main(host, "freeze", "--target", NEW)
+        host.answers["doctor"] = {"blockers": ["x"]}
+        self.assertEqual(self.main(host, "freeze", "--target", NEW)[0], 1)
+        self.assertFalse(host.enabled)
+        self.assertTrue(self.state()["frozen"])
+
+    def test_gate_never_changes_alma_worker(self):
+        host = Host()
+        self.main(host, "freeze", "--target", NEW)
+        for call in host.calls:
+            if "alma-worker" in call:
+                self.assertRegex(call, r"orca (status --environment|orchestration worker-list --on) alma-worker ")
+
+
+class UnfreezeTests(GateCase):
+    def frozen(self, **after):
+        host = Host()
+        self.main(host, "freeze", "--target", NEW)
+        host.answers.update({"orca --version": NEW + "\n", "orca status --json": status(NEW), **after})
+        return host
+
+    def test_healthy_upgrade_enables_the_coordinator(self):
+        host = self.frozen()
+        self.assertEqual(self.main(host, "unfreeze", "--target", NEW)[0], 0)
+        self.assertTrue(host.enabled)
+        self.assertEqual((self.state()["outcome"], self.state()["frozen"]), ("done", False))
+
+    def test_each_health_failure_keeps_it_frozen(self):
+        cases = {
+            "rolled back": {"orca status --json": status(OLD)},
+            "cli": {"orca --version": OLD + "\n"},
+            "runtime": {"orca status --json": status(NEW, state="starting")},
+            "graph": {"orca status --json": {**status(NEW), "graph": {"state": "blocked"}}},
+            "unreadable": {"orca status --json": FAILED},
+            "doctor": {"doctor": {"blockers": ["x"]}},
+        }
+        for name, answers in cases.items():
+            with self.subTest(name=name):
+                host = self.frozen(**answers)
+                code, result = self.main(host, "unfreeze", "--target", NEW)
+                self.assertEqual(code, 1)
+                self.assertTrue(result["reasons"])
+                self.assertFalse(host.enabled)
+                self.assertEqual((self.state()["outcome"], self.state()["frozen"]), ("failed", True))
+
+    def test_person_unfreezes_on_the_restored_version_after_a_rollback(self):
+        host = self.frozen(**{"orca --version": OLD + "\n", "orca status --json": status(OLD)})
+        self.assertEqual(self.main(host, "unfreeze", "--target", NEW)[0], 1)
+        self.assertEqual(self.main(host, "unfreeze", "--target", OLD)[0], 0)
+        self.assertTrue(host.enabled)
+
+    def test_unfreeze_never_enables_what_the_gate_did_not_freeze(self):
+        host = Host()
+        host.enabled = False
+        self.assertEqual(self.main(host, "unfreeze", "--target", OLD)[0], 1)
+        self.assertEqual(host.edits(), [])
+
+
+class RecordProbeTests(GateCase):
+    def setUp(self):
+        super().setUp()
+        (self.dir / "alma-worker-probe.json").unlink()
+        self.isolation()
+
+    def isolation(self, **changes):
+        folder = self.dir / "probe-isolation"
+        folder.mkdir(exist_ok=True)
+        result = {"dispatch_id": DISPATCH, "environment": "alma-worker", "checked_at": "2026-12-20T01:59:00Z",
+                  "endpoint_reachable_from_rh3": True, "coordinator_credentials_blocked": True}
+        (folder / (DISPATCH + ".json")).write_text(json.dumps({**result, **changes}))
+
+    def record(self, host=None, dispatch=DISPATCH):
+        return self.main(host or Host(), "record-probe", dispatch)
+
+    def test_passing_probe_is_recorded_from_read_only_sources(self):
+        host = Host()
+        before = (self.dir / "probe-isolation" / (DISPATCH + ".json")).read_text()
+        self.assertEqual(self.record(host)[0], 0)
+        record = json.loads((self.dir / "alma-worker-probe.json").read_text())
+        self.assertEqual({key: record[key] for key in ("dispatch_id", "passed", "app_version", "pin_version",
+                                                        "pin_commit", "finished_at")},
+                         {"dispatch_id": DISPATCH, "passed": True, "app_version": NEW, "pin_version": NEW,
+                          "pin_commit": SHA, "finished_at": "2026-12-20T02:00:00Z"})
+        self.assertEqual((self.dir / "probe-isolation" / (DISPATCH + ".json")).read_text(), before)
+        self.assertEqual(host.edits(), [])
+        self.assertEqual(self.main(Host(), "check", "--target", NEW)[0], 0)
+
+    def refused(self, host=None, dispatch=DISPATCH):
+        self.assertEqual(self.record(host, dispatch)[0], 1)
+        self.assertFalse((self.dir / "alma-worker-probe.json").exists())
+
+    def test_bad_isolation_results_are_refused(self):
+        for changes in ({"dispatch_id": "ctx_ffffffffffff"}, {"environment": "rh3"},
+                        {"coordinator_credentials_blocked": False}, {"coordinator_credentials_blocked": "true"},
+                        {"endpoint_reachable_from_rh3": False}, {"endpoint_reachable_from_rh3": 1},
+                        {"checked_at": "yesterday"}, {"checked_at": "2026-12-20T01:59:00"},
+                        {"checked_at": "2026-12-19T23:59:00Z"}):
+            with self.subTest(changes=changes):
+                self.isolation(**changes)
+                self.refused()
+
+    def test_missing_or_malformed_isolation_result_is_refused(self):
+        path = self.dir / "probe-isolation" / (DISPATCH + ".json")
+        for text in ("{", "[]", None):
+            with self.subTest(text=text):
+                path.unlink() if text is None else path.write_text(text)
+                self.refused()
+
+    def test_unsettled_wrong_host_or_unreleased_dispatch_is_refused(self):
+        show = "worker-show --dispatch " + DISPATCH
+        for key, change in ((" --json", {"state": "running"}), (" --json", {"server": "other"}),
+                            (" --environment", {"terminalState": "retained"}), (" --environment", {"state": "failed"})):
+            with self.subTest(change=change):
+                host = Host()
+                host.answers[show + key] = {**host.answers[show + key], **change}
+                self.refused(host)
+
+    def test_version_other_than_the_pin_is_refused(self):
+        self.refused(Host(**{"orca status --environment alma-worker": status(OLD)}))
+
+    def test_dispatch_id_cannot_leave_the_result_directory(self):
+        host = Host()
+        self.refused(host, "../../etc/passwd")
+        self.assertEqual(host.calls, [])
+
+
+if __name__ == "__main__":
+    unittest.main()

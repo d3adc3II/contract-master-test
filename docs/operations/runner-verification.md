@@ -188,10 +188,10 @@ Dispatch ID and environment from Orca's dispatch receipt. The JSON contains
 `endpoint_reachable_from_rh3` (true only when both RH3 answers succeeded), and the
 boolean `coordinator_credentials_blocked`, which is true only when every required
 check confirms isolation. A failed or inconclusive check, including an endpoint that
-was down, cannot produce a passing result. `--record-probe <dispatch-id>` uses this
+was down, cannot produce a passing result. `record-probe <dispatch-id>` uses this
 file as a read-only source.
 
-Nothing rechecks the result later: neither `--record-probe` nor the upgrade
+Nothing rechecks the result later: neither `record-probe` nor the upgrade
 preflight reruns the checks, and no later Dispatch is checked against it. The file is
 evidence for one Dispatch at the time it ran. That is why the probe record it feeds
 is bound to one upgrade (the pve-orchenv pin commit and alma-worker's version): the

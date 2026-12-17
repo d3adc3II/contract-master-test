@@ -136,6 +136,14 @@ def worker_findings(run, rh3):
     return found
 
 
+def upgrade_findings(path):
+    """Report the upgrade gate's last outcome (scripts/orca_upgrade_gate.py) until it is `done`."""
+    if not path.exists():
+        return set()
+    state = json.loads(path.read_text())
+    return set() if state["outcome"] == "done" else {"upgrade:{}:{}".format(state["target"], state["outcome"])}
+
+
 def host_findings(run):
     """Report RH3's pending skill updates and alma-worker's version drift (read-only); RH1 is retired."""
     rh3 = versions(run([orca(), "--version"], text=True), 1)[0]
@@ -204,6 +212,7 @@ def main(argv=None, run=None, now=None):
         state = json.loads(path.read_text()) if path.exists() else None
         if args.mode == "ops":
             findings = ops_findings(run, now) | host_findings(run)
+            findings |= upgrade_findings(Path(args.state_dir) / "orca-upgrade.json")
         else:
             findings = prs_findings(run, repos(ROOT / "config/registry.json"))
         wake, new_state = decide(args.mode, findings, state, now)
