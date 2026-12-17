@@ -165,7 +165,7 @@ top-level worktree of contract-master at `7a54a65`. Both started on their own
 
 ## alma-worker upgrade probe isolation result
 
-For the planned Part A2 upgrade workflow, the RH3 probe harness runs fixed,
+For the Part A2 upgrade workflow, the RH3 probe harness (`scripts/alma_worker_probe.py`) runs fixed,
 non-interactive isolation checks in the dispatched worker's execution context
 before release. It checks that coordinator credential locations and the manager
 database are inaccessible, coordinator credential variables are absent, and the
@@ -192,6 +192,21 @@ boolean `coordinator_credentials_blocked`, which is true only when every require
 check confirms isolation. A failed or inconclusive check, including an endpoint that
 was down, cannot produce a passing result. `record-probe <dispatch-id>` uses this
 file as a read-only source.
+
+How to run it, on RH3, after alma-worker was upgraded:
+
+1. Start a small read-only probe worker `--on alma-worker` with `--keep-open`, so its
+   terminal stays open after it reports.
+2. `python3 scripts/alma_worker_probe.py <dispatch-id>` must exit 0.
+3. Release the worker (`orca orchestration worker-release --dispatch <dispatch-id>`).
+4. `python3 scripts/orca_upgrade_gate.py record-probe <dispatch-id>` must exit 0.
+
+The harness uses the `alma-worker` admin SSH alias. On the VM it finds the worker's
+processes by their `ORCA_TERMINAL_HANDLE`, checks their service, privileges and variable
+names, and enters the oldest one's mount and network namespaces as `worker` (`nsenter`,
+`setpriv`) to try each credential path and the endpoint. It changes nothing there.
+`nsenter` does not copy the service's seccomp filter or SELinux domain, so the real
+worker can do no more than the checks could.
 
 Nothing rechecks the result later: neither `record-probe` nor the upgrade
 preflight reruns the checks, and no later Dispatch is checked against it. The file is

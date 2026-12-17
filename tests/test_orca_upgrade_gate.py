@@ -543,5 +543,16 @@ class RecordProbeTests(GateCase):
         self.assertEqual(host.calls, [])
 
 
+class WriteTests(unittest.TestCase):
+    def test_each_write_uses_its_own_temporary_file(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "result.json"
+            path.with_suffix(".tmp").mkdir()  # a fixed temporary name would collide with this
+            gate.write(path, {"n": 1})
+            self.assertEqual(json.loads(path.read_text()), {"n": 1})
+            self.assertEqual(sorted(item.name for item in Path(directory).iterdir()), ["result.json", "result.tmp"])
+            self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+
+
 if __name__ == "__main__":
     unittest.main()
