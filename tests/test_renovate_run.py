@@ -38,7 +38,7 @@ class World:
 
     def __init__(self):
         self.logs = {"one": finished("one/a", "one/b"), "two": finished("two/c")}
-        self.codes, self.raises, self.refuse = {}, {}, None
+        self.codes, self.raises, self.refuse, self.cleanup = {}, {}, None, 0
         self.issues = {repo: [self.dashboard(repo)] for repo in ("one/a", "one/b", "two/c")}
         self.requests, self.runs = [], []
 
@@ -57,7 +57,12 @@ class World:
     def podman(self, argv, **options):
         self.runs.append((argv, options))
         if argv[1] == "rm":
-            return subprocess.CompletedProcess(argv, 0, "", "")
+            if isinstance(self.cleanup, Exception):
+                raise self.cleanup
+            result = subprocess.CompletedProcess(argv, self.cleanup, "", "")
+            if options.get("check"):
+                result.check_returncode()
+            return result
         owner = argv[argv.index("--name") + 1].rsplit("renovate-", 1)[1]
         if owner in self.raises:
             raise self.raises[owner]
@@ -194,6 +199,17 @@ class RenovateRunTests(unittest.TestCase):
         self.assertIn(["podman", "rm", "--force", name], [argv for argv, _ in self.world.runs])
         self.assertIn("Repository finished", (self.logs / "one.log").read_text())
         self.assertTrue(report["repositories"]["two/c"]["dashboard"])
+
+    def test_failed_cleanup_is_reported_beside_the_timeout_and_the_partial_log(self):
+        for cleanup in (subprocess.TimeoutExpired("podman", 60), OSError("no podman"), 125):
+            with self.subTest(cleanup=cleanup):
+                self.world.cleanup = cleanup
+                self.world.raises["one"] = subprocess.TimeoutExpired("podman", 1, output=finished("one/a").encode())
+                report = self.run_all()
+                self.assertIn("timed out", report["errors"][0])
+                self.assertIn("renovate-one may still be running", report["errors"][1])
+                self.assertEqual(report["repositories"]["one/a"]["problems"], [])
+                self.assertIn("Repository finished", (self.logs / "one.log").read_text())
 
     def test_unreadable_github_answer_is_a_failure_for_that_repository(self):
         del self.world.issues["one/a"]

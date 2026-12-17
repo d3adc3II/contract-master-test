@@ -77,7 +77,10 @@ def execute(config, owner, repos, token, live, logs, run):
     except subprocess.TimeoutExpired as expired:
         output, stderr = text(expired.stdout), text(expired.stderr)
         errors.append("Renovate timed out after " + str(TIMEOUT_SECONDS) + " s")
-        run(["podman", "rm", "--force", name], capture_output=True, timeout=60, check=False)
+        try:
+            run(["podman", "rm", "--force", name], capture_output=True, timeout=60, check=True)
+        except (OSError, subprocess.SubprocessError):
+            errors.append("container " + name + " may still be running: podman rm failed")
     save(logs / (owner + ".log"), output + stderr, token)
     return records(output), errors
 
