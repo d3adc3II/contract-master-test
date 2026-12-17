@@ -448,11 +448,18 @@ def review_merge(store, registry, args):
     if not args.live:
         return {"dry_run": True, "phase": record["phase"], "head_sha": record["head_sha"],
                 "steps": steps, "blockers": github_app.problems(repo)}
+    try:
+        governance.policy(registry, record["repo"])
+    except ContractError as refusal:
+        # Without review authority only a read-back is left: a merge GitHub already made keeps its receipt.
+        try:
+            return engine.recover(args.lease, args.key, github.GitHub())
+        except ContractError as exc:
+            raise ContractError(str(refusal) + "; no merge to recover: " + str(exc)) from None
     blockers = github_app.problems(repo)
     if not registry["automation_enabled"] or not repo.get("merge_gate_audited") or blockers:
         raise ContractError("Live governance merge is not enabled: "
                             + "; ".join(blockers or ["activation gates"]))
-    governance.policy(registry, record["repo"])
     reader = governance.GitHubReader()
     name = github_app.repo_name(repo["url"])
     def read_base_tip():

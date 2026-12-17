@@ -19,6 +19,10 @@ A record whose `kind` is `dependency_review` is a Renovate PR in a product repos
 (`docs/policies/workflow.md`, "Dependency PRs"). It takes the same steps below, in a checkout
 of that repository. Its first "changes" verdict escalates: a person decides.
 
+When a repository's review block is disabled, `review-scan` withdraws its open records. A record
+whose merge may have reached GitHub stays `awaiting_merge`: run `review-merge --live` for it,
+which then only reads the merge back. If GitHub shows no merge, escalate.
+
 For each `verifying` governance record, run `review-inspect` in a clean checkout of the
 exact head, have Antigravity judge it with `antigravity-verify` (or `codex-verify` when
 it defers; see "Independent verification" in the Orca coordination doc), then record

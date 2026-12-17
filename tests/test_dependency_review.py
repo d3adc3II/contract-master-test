@@ -1,9 +1,12 @@
 """Renovate PRs merge only through the governance gates (`dependency_review`, D3S-191)."""
+import argparse
 import copy
 import json
 import unittest
+from unittest import mock
 
 from contract_master import governance, readiness
+from contract_master.__main__ import review_merge
 from contract_master.contracts import ROOT, ContractError, ProviderError
 from support import A, B, C
 from test_governance import MB, GovernanceFixture, pull
@@ -168,6 +171,52 @@ class LifecycleTests(DependencyFixture):
     def test_first_changes_verdict_goes_to_a_person(self):
         self.assertEqual(self.verified("changes")["phase"], "escalated")
 
+    def test_policy_change_after_verification_resets_without_writes(self):
+        for change in (lambda block: block["allowed_paths"].remove("package-lock.json"),
+                       lambda block: block["checks"].append("other")):
+            with self.subTest(change=change):
+                self.setUp()
+                self.verified()
+                change(self.block)
+                app = self.app()
+                with self.assertRaisesRegex(ContractError, "policy changed"):
+                    self.merge(app)
+                self.assertEqual(app.writes, [])
+                record = self.gov.get(KEY)
+                self.assertEqual((record["phase"], record["verification"]), ("verifying", None))
+
+    def merged_on_github(self):
+        app = self.app()
+        app.merge(1, A)
+        return app
+
+    def test_receipt_of_a_finished_merge_is_recovered_with_the_block_off(self):
+        self.verified()
+        app = self.merged_on_github()
+        self.block["enabled"] = False
+        from support import FakeReader
+        record = self.gov.recover(self.lease, KEY, FakeReader(app))
+        self.assertEqual((record["phase"], record["merge_receipt"]["accepted_commit"]), ("merged", A))
+        self.assertEqual(app.writes, [("merge", 1, A)], "recovery only reads")
+
+    def test_recovery_never_invents_a_merge(self):
+        self.verified()
+        from support import FakeReader
+        with self.assertRaises(ContractError):
+            self.gov.recover(self.lease, KEY, FakeReader(self.app()))
+        self.assertEqual(self.gov.get(KEY)["phase"], "awaiting_merge")
+
+    def test_live_merge_with_the_block_off_only_recovers(self):
+        self.verified()
+        self.block["enabled"] = False
+        arguments = argparse.Namespace(command="review-merge", key=KEY, lease=self.lease, live=True)
+        with mock.patch.object(governance.Governance, "recover", return_value={"phase": "merged"}) as recover, \
+                mock.patch.object(governance.Governance, "merge") as merge, \
+                mock.patch("contract_master.__main__.github.GitHub"):
+            self.assertEqual(review_merge(self.store, self.registry, arguments), {"phase": "merged"})
+        recover.assert_called_once()
+        merge.assert_not_called()
+
 
 class ScanAPI:
     def __init__(self, test):
@@ -232,6 +281,28 @@ class ScanTests(DependencyFixture):
                 self.api.commits[1] = commits[:99] if count == 250 else commits
                 self.assertTrue(self.scan()[0]["retry"])
                 self.assertIsNone(self.gov.get(KEY))
+
+    def test_turning_the_block_off_withdraws_unmerged_approvals(self):
+        self.scan()
+        self.gov.verify(self.lease, KEY, self.evidence(self.gov.get(KEY)))
+        self.block["enabled"] = False
+        self.api.calls.clear()
+        self.scan()
+        record = self.gov.get(KEY)
+        self.assertEqual(record["phase"], "ineligible")
+        self.assertIn("disabled", record["reason"])
+        self.assertFalse(any(PRODUCT in path for path in self.api.calls), "a disabled repository is not read")
+        self.block["enabled"] = True
+        self.scan()
+        self.assertEqual(self.gov.get(KEY)["phase"], "verifying", "turning it on again reviews afresh")
+
+    def test_a_record_whose_merge_may_have_happened_waits_for_recovery(self):
+        self.scan()
+        record = self.gov.verify(self.lease, KEY, self.evidence(self.gov.get(KEY)))
+        self.gov._intent(self.lease, KEY, record["head_sha"], "merge")
+        self.block["enabled"] = False
+        self.scan()
+        self.assertEqual(self.gov.get(KEY)["phase"], "awaiting_merge")
 
     def test_person_pr_in_a_product_repository_gets_no_record(self):
         self.api.pulls[1] = renovate_pull(author=("person", "User"))

@@ -40,6 +40,11 @@ def enabled_for(repo, kind):
     return (repo.get(kind) or {}).get("enabled") is True
 
 
+def merge_attempted(record):
+    """Whether a merge request may have reached GitHub; only a read-back may then settle the record."""
+    return str((record.get("merge_steps") or {}).get("intent") or "").startswith("merge:")
+
+
 def git_run(root, *args):
     return subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True, check=False)
 
@@ -545,6 +550,17 @@ class Governance:
                 raise ContractError("Unknown governance record")
             if record["phase"] != "awaiting_merge":
                 raise ContractError("Governance record is not awaiting merge")
+            # The approval holds only under the policy it was given under: a narrower block withdraws it.
+            changed = digest(policy(self.registry, record["repo"])) != record.get("policy_digest")
+            if changed and not merge_attempted(record):
+                record.update(phase="verifying", verification=None, merge_steps={})
+                self._save(db, record)
+        if changed:
+            raise ContractError("Review policy changed since verification; " + (
+                "recover the receipt of the merge attempt" if merge_attempted(record) else "scan and verify again"))
+        with self.store.transaction() as db:
+            self._require(db, lease)
+            record = self._load(db, key)
             verification, head = record.get("verification"), record["head_sha"]
             if not verification or verification.get("verdict") != "pass" or verification.get("head_sha") != head:
                 raise ContractError("Passing governance verification of the head is required")
@@ -562,6 +578,24 @@ class Governance:
             return {"waiting": True, "reason": result["reason"]}
         self._step(lease, key, head, "merged", head)
         return self._reconcile(lease, key, head, reader, repo_url, url, identity)
+
+    def recover(self, lease, key, reader):
+        """Read back a merge GitHub already made, without any review authority: never a provider write.
+
+        `reader.confirm` refuses unless the registered merge App approved and merged the recorded head."""
+        with self.store.transaction() as db:
+            self._require(db, lease)
+            record = self._load(db, key)
+            if not record or record["phase"] != "awaiting_merge":
+                raise ContractError("Only a record awaiting merge can be recovered")
+        repo = self.registry["repositories"].get(record["repo"]) or {}
+        return self._reconcile(lease, key, record["head_sha"], reader, repo.get("url"), record["url"],
+                               repo.get("merge_identity"))
+
+    def withdraw(self, lease, key, head, reason):
+        """End an unmerged approval: the record leaves the open reviews and its PR is left to a person."""
+        self._mutate(lease, key, head, {"phase": "ineligible", "reason": reason, "verification": None,
+                                        "merge_steps": {}})
 
     def confirm(self, lease, key, evidence, trees=None):
         """Record Claude's final acceptance of the provider-merged commit.
@@ -773,6 +807,13 @@ def scan(engine, reader, registry, lease, root_ok):
     Governance repositories come first: their tip must be this checkout, which is what makes its registry
     trusted. A product repository has its own tip, so it relies on that proof."""
     results = []
+    for record in engine.list():
+        repo = registry["repositories"].get(record["repo"]) or {}
+        if (record["phase"] in ("verifying", "changes_requested", "awaiting_merge")
+                and not any(enabled_for(repo, kind) for kind in KINDS) and not merge_attempted(record)):
+            # A disabled block is no longer scanned; without this its approvals would stay open forever.
+            engine.withdraw(lease, record["key"], record["head_sha"], "Review block disabled; approval withdrawn")
+            results.append(engine.get(record["key"]))
     repos = registry["repositories"].items()
     governed = [(repo_id, repo) for repo_id, repo in repos if enabled_for(repo, "governance_review")]
     products = [(repo_id, repo) for repo_id, repo in repos if enabled_for(repo, "dependency_review")]
