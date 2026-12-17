@@ -29,7 +29,7 @@ lives in Linear and the manager database.
 ## RH1
 
 - `rh1-d3` was retired on 2026-12-16 ([worker host](worker-host.md#previous-host-rh1-d3));
-  there is no rollback. Owner: revoke the worker's OpenRouter key and close D3S-153.
+  there is no rollback. Owner: revoke the worker's OpenRouter key.
 
 ## Next action
 
