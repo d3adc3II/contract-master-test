@@ -35,6 +35,7 @@ class Host:
 
     def __init__(self, **overrides):
         self.enabled, self.calls, self.on_disable, self.show_fails = True, [], None, False
+        self.enable_fails, self.unreadable, self.edits_before = False, False, 0
         self.answers = {
             "turn-check": {"free": True},
             "doctor": {"blockers": []},
@@ -58,12 +59,15 @@ class Host:
         joined = " ".join(argv)
         self.calls.append(joined)
         if "automations edit" in joined:
+            if self.enable_fails and "--enabled" in argv:
+                raise subprocess.CalledProcessError(1, argv)
             self.enabled = "--enabled" in argv
             if not self.enabled and self.on_disable:
                 self.on_disable(self)
             return {"automation": {"enabled": self.enabled}}
         if "automations show" in joined:
-            if self.show_fails and self.edits():
+            # show_fails: only the read-back after an edit by the current command fails.
+            if self.unreadable or self.show_fails and len(self.edits()) > self.edits_before:
                 raise subprocess.TimeoutExpired(argv, 50)
             return {"automation": {"enabled": self.enabled}}
         for key, value in self.answers.items():
@@ -90,12 +94,24 @@ class GateCase(unittest.TestCase):
 
     def main(self, host, *argv, free=10 ** 12, run=None):
         out = io.StringIO()
+        host.edits_before = len(host.edits())
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
             code = gate.main([*argv, "--state-dir", str(self.dir)], run=run or host, restore=host, free=lambda: free)
         return code, json.loads(out.getvalue())
 
     def state(self):
         return json.loads((self.dir / "orca-upgrade.json").read_text())
+
+    def failing_write(self, *outcomes):
+        """Saving any of these outcomes fails; every other write works."""
+        write = gate.write
+
+        def fail(path, data):
+            if data.get("outcome") in outcomes:
+                raise OSError(28, "No space left")
+            write(path, data)
+
+        return mock.patch.object(gate, "write", side_effect=fail)
 
 
 class CheckTests(GateCase):
@@ -255,6 +271,40 @@ class FreezeTests(GateCase):
         self.assertTrue(any("coordinator may still be disabled" in reason for reason in result["reasons"]), result)
         self.assertEqual((self.state()["outcome"], self.state()["frozen"]), ("failed", True))
 
+    def test_unsaved_outcome_keeps_the_instruction_to_enable_by_hand(self):
+        host = Host()
+        host.on_disable = lambda h: h.answers.update({"turn-check": FAILED})
+        host.enable_fails = True
+        with self.failing_write("failed"):
+            code, result = self.main(host, "freeze", "--target", NEW)
+        self.assertEqual(code, 1)
+        for part in ("turn lease", "enable it by hand", "not saved"):
+            self.assertTrue(any(part in reason for reason in result["reasons"]), (part, result))
+
+    def test_unsaved_refusal_keeps_its_reasons(self):
+        for late in (False, True):
+            with self.subTest(late=late):
+                host = Host(**({} if late else {"turn-check": FAILED}))
+                host.on_disable = lambda h: h.answers.update({"turn-check": FAILED})
+                with self.failing_write("refused"):
+                    code, result = self.main(host, "freeze", "--target", NEW)
+                self.assertEqual(code, 1)
+                self.assertTrue(host.enabled)
+                for part in ("turn lease", "not saved"):
+                    self.assertTrue(any(part in reason for reason in result["reasons"]), (part, result))
+
+    def test_unsaved_undo_never_claims_a_later_hold_by_someone_else(self):
+        host = Host()
+        host.on_disable = lambda h: h.answers.update({"turn-check": FAILED})
+        with self.failing_write("refused"):
+            self.main(host, "freeze", "--target", NEW)
+        host.on_disable, host.enabled = None, False
+        host.answers["turn-check"] = {"free": True}
+        edits = len(host.edits())
+        self.assertEqual(self.main(host, "freeze", "--target", NEW)[0], 1)
+        self.assertEqual(self.main(host, "unfreeze", "--target", OLD)[0], 1)
+        self.assertEqual((host.enabled, len(host.edits())), (False, edits))
+
     def test_coordinator_disabled_by_someone_else_refuses(self):
         host = Host()
         host.enabled = False
@@ -337,10 +387,56 @@ class UnfreezeTests(GateCase):
 
     def test_unsaved_result_after_enabling_says_the_coordinator_is_enabled(self):
         host = self.frozen()
-        with mock.patch.object(gate, "write", side_effect=OSError(28, "No space left")):
+        with self.failing_write("done"):
             code, result = self.main(host, "unfreeze", "--target", NEW)
         self.assertEqual(code, 1)
         self.assertIn("coordinator is enabled", result["reasons"][0])
+        self.assertTrue(host.enabled)
+        edits = len(host.edits())
+        self.assertEqual(self.main(host, "unfreeze", "--target", NEW)[0], 0)
+        self.assertEqual((self.state()["outcome"], self.state()["frozen"]), ("done", False))
+        self.assertEqual(len(host.edits()), edits)
+
+    def test_state_that_cannot_be_saved_leaves_the_coordinator_disabled(self):
+        host = self.frozen()
+        with self.failing_write("failed", "done"):
+            self.assertEqual(self.main(host, "unfreeze", "--target", NEW)[0], 1)
+        self.assertFalse(host.enabled)
+
+    def test_retry_never_undoes_a_later_hold_by_someone_else(self):
+        host = self.frozen()
+        with self.failing_write("done"):
+            self.main(host, "unfreeze", "--target", NEW)
+        host.enabled = False
+        edits = len(host.edits())
+        for _ in range(2):
+            code, result = self.main(host, "unfreeze", "--target", NEW)
+            self.assertEqual(code, 1)
+            self.assertIn("someone else may have disabled it", result["reasons"][0])
+        self.assertEqual((host.enabled, len(host.edits())), (False, edits))
+
+    def test_failed_health_on_a_retry_still_says_the_coordinator_is_enabled(self):
+        for readable in (True, False):
+            with self.subTest(readable=readable):
+                host = self.frozen()
+                host.show_fails = True
+                self.main(host, "unfreeze", "--target", NEW)
+                host.show_fails, host.unreadable = False, not readable
+                host.answers["doctor"] = {"blockers": ["x"]}
+                code, result = self.main(host, "unfreeze", "--target", NEW)
+                self.assertEqual(code, 1)
+                self.assertIn("doctor: x", result["reasons"])
+                wanted = "the coordinator is enabled" if readable else "it may be enabled"
+                self.assertTrue(any(wanted in reason for reason in result["reasons"]), result)
+
+    def test_enable_that_never_took_effect_can_be_repeated(self):
+        host = self.frozen()
+        host.enable_fails = True
+        code, result = self.main(host, "unfreeze", "--target", NEW)
+        self.assertEqual(code, 1)
+        self.assertIn("run unfreeze again", result["reasons"][0])
+        host.enable_fails = False
+        self.assertEqual(self.main(host, "unfreeze", "--target", NEW)[0], 0)
         self.assertTrue(host.enabled)
 
     def test_unfreeze_never_enables_what_the_gate_did_not_freeze(self):

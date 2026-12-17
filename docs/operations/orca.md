@@ -211,8 +211,10 @@ from its own systemd unit, never from an Orca worker:
    be disabled (or was already): then a person checks RH3 and runs
    `orca automations edit c0e63d16-c147-40b2-bb1b-5698891f2ff0 --enabled`.
 2. After its readiness check passes: `python3 scripts/orca_upgrade_gate.py unfreeze
-   --target <new>`. Non-zero: the coordinator stays disabled for a person, unless
-   the reason says to run `unfreeze` again, which is safe to repeat.
+   --target <new>`. Non-zero: the coordinator stays disabled for a person, unless a
+   reason says it is or may be enabled. `unfreeze` is safe to repeat: it never enables a
+   coordinator that someone else may have disabled since; a person then enables it with
+   the command above and runs `unfreeze` again.
 3. After a rollback, or a stop failure, it does not unfreeze. A person checks RH3 and
    runs `unfreeze --target <running version>`.
 
