@@ -237,8 +237,13 @@ fine; a repository without `renovate.json` is skipped (`disabled-no-config`). Lo
 settings are in `config/renovate-runner.json`. A new version needs a new digest and another
 look at the forced `vulnerabilityAlerts`, which replaces Renovate's defaults.
 
-One Orca automation starts it (Mondays 10:00 Asia/Singapore) with an agent that runs that
-one command and reports the result. Renovate has no scheduler of its own.
+One Orca automation, `649f8b2f-c95e-4941-9720-092b2b8ebf95` (Mondays 10:00 Asia/Singapore),
+starts it with an agent that runs that one command and reports the result. Renovate has no
+scheduler of its own. It was created disabled on 2026-12-17; enable it only after the owner
+has approved a first `--live` run and that run passed.
+
+If one listed repository is missing from the App's installation, GitHub refuses the token for
+that whole organization (422) and the report says so.
 
 ## Durable authority
 
