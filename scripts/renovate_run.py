@@ -47,11 +47,11 @@ def text(output):
     return output.decode(errors="replace") if isinstance(output, bytes) else output or ""
 
 
-def save(path, output, token):
+def save(path, output):
     path.parent.mkdir(parents=True, exist_ok=True)
     path.unlink(missing_ok=True)
     with open(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as handle:
-        handle.write(output.replace(token, "***"))
+        handle.write(output)
 
 
 def execute(config, owner, repos, token, live, logs, run):
@@ -81,7 +81,9 @@ def execute(config, owner, repos, token, live, logs, run):
             run(["podman", "rm", "--force", name], capture_output=True, timeout=60, check=True)
         except (OSError, subprocess.SubprocessError):
             errors.append("container " + name + " may still be running: podman rm failed")
-    save(logs / (owner + ".log"), output + stderr, token)
+    # Both the saved log and the report are built from this output, so the token is removed before either.
+    output, stderr = output.replace(token, "***"), stderr.replace(token, "***")
+    save(logs / (owner + ".log"), output + stderr)
     return records(output), errors
 
 

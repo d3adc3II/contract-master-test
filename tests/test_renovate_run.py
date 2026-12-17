@@ -126,6 +126,20 @@ class RenovateRunTests(unittest.TestCase):
         self.assertNotIn(TOKEN, saved.read_text())
         self.assertEqual(stat.S_IMODE(saved.stat().st_mode), 0o600)
 
+    def test_token_is_never_in_the_report(self):
+        outside = json.dumps({"msg": "Initialization error", "level": 60, "errorMessage": "bad " + TOKEN})
+        output = "\n".join([finished("one/b"), line("one/a", result="failed " + TOKEN), outside,
+                            line("one/a", "error " + TOKEN, 50), line("one/a", "warning " + TOKEN, 40)])
+        timeout = subprocess.TimeoutExpired("podman", 1, output=output.encode())
+        for name, raises in (("finished", {}), ("timed out", {"one": timeout})):
+            with self.subTest(name):
+                self.world.logs["one"], self.world.raises = output, raises
+                report = self.run_all()
+                self.assertNotIn(TOKEN, json.dumps(report))
+                self.assertIn("error ***", self.problems(report, "one/a"))
+                self.assertEqual(report["repositories"]["one/a"]["warnings"], ["warning ***"])
+                self.assertIn("one: Initialization error: bad ***", report["errors"])
+
     def test_container_gets_no_host_files(self):
         self.run_all()
         argv = self.world.runs[0][0]

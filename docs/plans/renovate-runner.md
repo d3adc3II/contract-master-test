@@ -44,7 +44,7 @@ issue in each, and no pull request yet. The `d3hl-renovate` App exists and each 
 - **Container:** no mounts, no capabilities. `--cgroups=disabled` because rootless podman cannot
   create a systemd cgroup from an Orca session; the host's podman configuration stays as it is.
 - **Secrets:** the key goes from `op` to `openssl` through a pipe (`github_app.py`). The token reaches
-  podman by environment variable name, never as an argument, and is removed from the saved log.
+  podman by environment variable name, never as an argument, and is removed from the saved log and the report.
 - **Result:** JSON on stdout, exit 0 only if every repository is fine. A repository fails when Renovate
   did not finish it, logged an error for it, or (with `--live`) left no open dashboard; and whenever
   the App has an open pull request there. One organization failing does not stop the other. The log is
