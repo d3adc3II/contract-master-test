@@ -550,14 +550,25 @@ class Governance:
                 raise ContractError("Unknown governance record")
             if record["phase"] != "awaiting_merge":
                 raise ContractError("Governance record is not awaiting merge")
-            # The approval holds only under the policy it was given under: a narrower block withdraws it.
+            # The approval holds only under the policy it was given under. A changed block withdraws it;
+            # the next scan rebuilds the record (eligibility, checks, criteria) under the current block.
             changed = digest(policy(self.registry, record["repo"])) != record.get("policy_digest")
-            if changed and not merge_attempted(record):
-                record.update(phase="verifying", verification=None, merge_steps={})
+            attempted = merge_attempted(record)
+            if changed and not attempted:
+                record.update(phase="ineligible", verification=None, merge_steps={},
+                              reason="Review policy changed since verification; scan again")
                 self._save(db, record)
+            repo = self.registry["repositories"].get(record["repo"]) or {}
         if changed:
-            raise ContractError("Review policy changed since verification; " + (
-                "recover the receipt of the merge attempt" if merge_attempted(record) else "scan and verify again"))
+            refusal = "Review policy changed since verification"
+            if not attempted:
+                raise ContractError(refusal + "; scan and verify again")
+            # A merge request may have reached GitHub: only read it back, never write again.
+            try:
+                return self._reconcile(lease, key, record["head_sha"], reader, repo.get("url"), record["url"],
+                                       repo.get("merge_identity"))
+            except ContractError as exc:
+                raise ContractError(refusal + "; no merge to recover: " + str(exc)) from None
         with self.store.transaction() as db:
             self._require(db, lease)
             record = self._load(db, key)
@@ -807,13 +818,6 @@ def scan(engine, reader, registry, lease, root_ok):
     Governance repositories come first: their tip must be this checkout, which is what makes its registry
     trusted. A product repository has its own tip, so it relies on that proof."""
     results = []
-    for record in engine.list():
-        repo = registry["repositories"].get(record["repo"]) or {}
-        if (record["phase"] in ("verifying", "changes_requested", "awaiting_merge")
-                and not any(enabled_for(repo, kind) for kind in KINDS) and not merge_attempted(record)):
-            # A disabled block is no longer scanned; without this its approvals would stay open forever.
-            engine.withdraw(lease, record["key"], record["head_sha"], "Review block disabled; approval withdrawn")
-            results.append(engine.get(record["key"]))
     repos = registry["repositories"].items()
     governed = [(repo_id, repo) for repo_id, repo in repos if enabled_for(repo, "governance_review")]
     products = [(repo_id, repo) for repo_id, repo in repos if enabled_for(repo, "dependency_review")]
@@ -826,6 +830,13 @@ def scan(engine, reader, registry, lease, root_ok):
         results += _scan_repository(engine, reader, lease, repo_id, repo, name, tip)
     if products and not governed:
         raise ContractError("Dependency review needs a governance repository that proves the registry is trusted")
+    for record in engine.list() if governed else []:  # only a registry proven current may withdraw
+        repo = registry["repositories"].get(record["repo"]) or {}
+        if (record["phase"] in ("verifying", "changes_requested", "awaiting_merge")
+                and not any(enabled_for(repo, kind) for kind in KINDS) and not merge_attempted(record)):
+            # A disabled block is no longer scanned; without this its approvals would stay open forever.
+            engine.withdraw(lease, record["key"], record["head_sha"], "Review block disabled; approval withdrawn")
+            results.append(engine.get(record["key"]))
     for repo_id, repo in products:
         policy(registry, repo_id)
         name = github_app.repo_name(repo["url"])

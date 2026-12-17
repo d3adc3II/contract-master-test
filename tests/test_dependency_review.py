@@ -6,7 +6,7 @@ import unittest
 from unittest import mock
 
 from contract_master import governance, readiness
-from contract_master.__main__ import review_merge
+from contract_master.__main__ import review_merge, trusted_checkout
 from contract_master.contracts import ROOT, ContractError, ProviderError
 from support import A, B, C
 from test_governance import MB, GovernanceFixture, pull
@@ -171,19 +171,46 @@ class LifecycleTests(DependencyFixture):
     def test_first_changes_verdict_goes_to_a_person(self):
         self.assertEqual(self.verified("changes")["phase"], "escalated")
 
-    def test_policy_change_after_verification_resets_without_writes(self):
-        for change in (lambda block: block["allowed_paths"].remove("package-lock.json"),
-                       lambda block: block["checks"].append("other")):
-            with self.subTest(change=change):
-                self.setUp()
-                self.verified()
-                change(self.block)
-                app = self.app()
-                with self.assertRaisesRegex(ContractError, "policy changed"):
-                    self.merge(app)
-                self.assertEqual(app.writes, [])
-                record = self.gov.get(KEY)
-                self.assertEqual((record["phase"], record["verification"]), ("verifying", None))
+    def test_policy_change_withdraws_the_approval_and_a_rescan_adopts_the_new_policy(self):
+        self.verified()
+        self.block["checks"].append("other")
+        app = self.app()
+        with self.assertRaisesRegex(ContractError, "policy changed"):
+            self.merge(app)
+        self.assertEqual(app.writes, [])
+        withdrawn = self.gov.get(KEY)
+        self.assertEqual((withdrawn["phase"], withdrawn["verification"]), ("ineligible", None))
+        rescanned = self.intake()  # same head and base
+        self.assertEqual((rescanned["phase"], sorted(rescanned["checks"])), ("verifying", ["other", "unit"]))
+        self.assertIn("other", " ".join(rescanned["criteria"]))
+        self.gov.verify(self.lease, KEY, self.evidence(rescanned))
+        self.assertEqual(self.merge(app)["phase"], "merged")
+
+    def test_narrowed_paths_withdraw_the_approval_for_good(self):
+        self.verified()
+        self.block["allowed_paths"].remove("package-lock.json")
+        with self.assertRaisesRegex(ContractError, "policy changed"):
+            self.merge(self.app())
+        self.assertEqual(self.intake()["phase"], "ineligible")
+
+    def test_policy_change_after_a_merge_attempt_reads_the_merge_back(self):
+        self.verified()
+        self.gov._intent(self.lease, KEY, A, "merge")
+        self.block["checks"].append("other")
+        app = self.merged_on_github()
+        merged = self.merge(app)
+        self.assertEqual((merged["phase"], merged["merge_receipt"]["accepted_commit"]), ("merged", A))
+        self.assertEqual(app.writes, [("merge", 1, A)], "recovery only reads")
+
+    def test_policy_change_after_a_merge_attempt_without_a_merge_writes_nothing(self):
+        self.verified()
+        self.gov._intent(self.lease, KEY, A, "merge")
+        self.block["checks"].append("other")
+        app = self.app()
+        with self.assertRaisesRegex(ContractError, "policy changed"):
+            self.merge(app)
+        self.assertEqual(app.writes, [])
+        self.assertEqual(self.gov.get(KEY)["phase"], "awaiting_merge")
 
     def merged_on_github(self):
         app = self.app()
@@ -205,6 +232,31 @@ class LifecycleTests(DependencyFixture):
         with self.assertRaises(ContractError):
             self.gov.recover(self.lease, KEY, FakeReader(self.app()))
         self.assertEqual(self.gov.get(KEY)["phase"], "awaiting_merge")
+
+    def test_live_merge_needs_a_registry_checkout_at_the_governance_tip(self):
+        self.verified()
+        arguments = argparse.Namespace(command="review-merge", key=KEY, lease=self.lease, live=True, registry="r")
+
+        class Tips:
+            def __init__(self, tip):
+                self.tip = tip
+
+            def base_tip(self, name, branch):
+                return self.tip
+
+        with mock.patch("contract_master.__main__.checkout_head", return_value=B):
+            with self.assertRaisesRegex(ContractError, "review-refresh"):
+                trusted_checkout(self.registry, arguments, Tips(C))
+            self.assertEqual(trusted_checkout(self.registry, arguments, Tips(B)), B)
+            del self.registry["repositories"]["example/repo"]["governance_review"]
+            with self.assertRaisesRegex(ContractError, "proves"):
+                trusted_checkout(self.registry, arguments, Tips(B))
+        with mock.patch("contract_master.__main__.trusted_checkout", side_effect=ContractError("stale checkout")), \
+                mock.patch.object(governance.Governance, "merge") as merge, \
+                mock.patch("contract_master.__main__.github_app.RepoApp"):
+            with self.assertRaisesRegex(ContractError, "stale checkout"):
+                review_merge(self.store, self.registry, arguments)
+        merge.assert_not_called()
 
     def test_live_merge_with_the_block_off_only_recovers(self):
         self.verified()
@@ -295,6 +347,14 @@ class ScanTests(DependencyFixture):
         self.block["enabled"] = True
         self.scan()
         self.assertEqual(self.gov.get(KEY)["phase"], "verifying", "turning it on again reviews afresh")
+
+    def test_a_stale_checkout_withdraws_nothing(self):
+        self.scan()
+        self.gov.verify(self.lease, KEY, self.evidence(self.gov.get(KEY)))
+        self.block["enabled"] = False
+        with self.assertRaisesRegex(ContractError, "not the base branch tip"):
+            self.scan(checkout=A)
+        self.assertEqual(self.gov.get(KEY)["phase"], "awaiting_merge")
 
     def test_a_record_whose_merge_may_have_happened_waits_for_recovery(self):
         self.scan()

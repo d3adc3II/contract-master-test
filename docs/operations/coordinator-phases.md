@@ -22,6 +22,9 @@ of that repository. Its first "changes" verdict escalates: a person decides.
 When a repository's review block is disabled, `review-scan` withdraws its open records. A record
 whose merge may have reached GitHub stays `awaiting_merge`: run `review-merge --live` for it,
 which then only reads the merge back. If GitHub shows no merge, escalate.
+`review-merge --live` also refuses from a checkout behind the governance base tip: run
+`review-refresh` first. A record withdrawn because its review block changed (`ineligible`,
+"Review policy changed") is rebuilt by the next `review-scan` under the current block.
 
 For each `verifying` governance record, run `review-inspect` in a clean checkout of the
 exact head, have Antigravity judge it with `antigravity-verify` (or `codex-verify` when
