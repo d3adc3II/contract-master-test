@@ -129,7 +129,8 @@
         "docs",
         "package-lock.json",
         "package.json",
-        "pilot.example.json"
+        "pilot.example.json",
+        "renovate.json"
       ],
       "checks": {
         "typecheck": {
@@ -226,6 +227,7 @@
         "features.md",
         "package-lock.json",
         "package.json",
+        "renovate.json",
         "src",
         "test"
       ],
@@ -295,6 +297,7 @@
         "mcp-app.html",
         "package-lock.json",
         "package.json",
+        "renovate.json",
         "server",
         "src",
         "vite.mcp.config.ts"
@@ -380,7 +383,8 @@
         "bootserver/answer/answer",
         "bootserver/answer/tests",
         "build/README.md",
-        "docs"
+        "docs",
+        "renovate.json"
       ],
       "checks": {
         "test": {
@@ -456,6 +460,7 @@
         "README.md",
         "package-lock.json",
         "package.json",
+        "renovate.json",
         "src",
         "tests",
         "tsconfig.json",
