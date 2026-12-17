@@ -217,6 +217,15 @@ class FreezeTests(GateCase):
         self.assertTrue(host.enabled)
         self.assertEqual((self.state()["outcome"], self.state()["frozen"]), ("refused", False))
 
+    def test_whole_turn_during_the_freeze_that_left_a_merge_pending_undoes_it(self):
+        pending = {"complete": True, "tasks": [{"id": "t1", "phase": "awaiting_review"}], "reviews": []}
+        host = Host()
+        host.on_disable = lambda h: h.answers.update({"turn-brief": pending})
+        code, result = self.main(host, "freeze", "--target", NEW)
+        self.assertEqual((code, result["reasons"]), (1, ["task t1 is awaiting_review"]))
+        self.assertTrue(host.enabled)
+        self.assertFalse(self.state()["frozen"])
+
     def test_coordinator_disabled_by_someone_else_refuses(self):
         host = Host()
         host.enabled = False
@@ -302,7 +311,7 @@ class RecordProbeTests(GateCase):
     def isolation(self, **changes):
         folder = self.dir / "probe-isolation"
         folder.mkdir(exist_ok=True)
-        result = {"dispatch_id": DISPATCH, "environment": "alma-worker", "checked_at": "2026-12-20T01:59:00Z",
+        result = {"dispatch_id": DISPATCH, "environment": "alma-worker", "checked_at": "2026-12-20T01:59:00Z", "app_version": NEW,
                   "endpoint_reachable_from_rh3": True, "coordinator_credentials_blocked": True}
         (folder / (DISPATCH + ".json")).write_text(json.dumps({**result, **changes}))
 
@@ -330,7 +339,7 @@ class RecordProbeTests(GateCase):
         for changes in ({"dispatch_id": "ctx_ffffffffffff"}, {"environment": "rh3"},
                         {"coordinator_credentials_blocked": False}, {"coordinator_credentials_blocked": "true"},
                         {"endpoint_reachable_from_rh3": False}, {"endpoint_reachable_from_rh3": 1},
-                        {"checked_at": "yesterday"}, {"checked_at": "2026-12-20T01:59:00"},
+                        {"app_version": OLD}, {"app_version": None}, {"checked_at": "yesterday"}, {"checked_at": "2026-12-20T01:59:00"},
                         {"checked_at": "2026-12-19T23:59:00Z"}):
             with self.subTest(changes=changes):
                 self.isolation(**changes)

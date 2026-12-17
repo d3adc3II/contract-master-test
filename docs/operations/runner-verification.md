@@ -184,7 +184,9 @@ Once the checks finish, the harness atomically writes
 `~/.local/state/contract-master/probe-isolation/<dispatch-id>.json` on RH3 in a
 coordinator-owned directory outside worker-writable mounts. The harness gets the
 Dispatch ID and environment from Orca's dispatch receipt. The JSON contains
-`dispatch_id`, `environment` (expected `alma-worker`), `checked_at`, the boolean
+`dispatch_id`, `environment` (expected `alma-worker`), `checked_at`, `app_version`
+(alma-worker's Orca version during the probe, which must still be its version and the
+pin when the probe is recorded), the boolean
 `endpoint_reachable_from_rh3` (true only when both RH3 answers succeeded), and the
 boolean `coordinator_credentials_blocked`, which is true only when every required
 check confirms isolation. A failed or inconclusive check, including an endpoint that

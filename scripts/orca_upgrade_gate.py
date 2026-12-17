@@ -163,14 +163,12 @@ class Gate:
                 found.append(label + ": " + repr(exc)[:200])
         return found
 
-    def activity(self):
-        return [("turn lease held or unreadable", self.turn, ()),
-                ("coordinator runs unreadable", self.runs, ()),
-                ("workers on rh3 unreadable", self.local_workers, ()),
-                ("workers on " + WORKER + " unreadable", self.remote_workers, ())]
-
     def check(self, target):
-        return self.reasons(self.activity() + [
+        return self.reasons([
+            ("turn lease held or unreadable", self.turn, ()),
+            ("coordinator runs unreadable", self.runs, ()),
+            ("workers on rh3 unreadable", self.local_workers, ()),
+            ("workers on " + WORKER + " unreadable", self.remote_workers, ()),
             ("doctor unreadable", self.doctor, ()), ("brief unreadable", self.brief, ()),
             ("disk unreadable", self.disk, ()), ("rh3 version unreadable", self.rh3, (target,)),
             (WORKER + " status unreadable", self.worker, (target,)),
@@ -207,7 +205,7 @@ class Gate:
             return reasons
         self.save(target, "frozen", True)  # before the change, so an interrupted freeze can be undone
         self.switch(False)
-        reasons = self.reasons(self.activity())  # a turn may have started since the first check
+        reasons = self.check(target)  # a turn may have started, or run to its end, since the first check
         if reasons:
             self.switch(True)
             self.save(target, "refused", False, reasons)
@@ -253,7 +251,9 @@ class Gate:
             "Dispatch succeeded on " + WORKER: local["dispatchId"] == remote["dispatchId"] == dispatch
                 and local["server"] == WORKER and local["state"] == remote["state"] == "succeeded",
             "worker was released": remote["terminalState"] == "released",
-            WORKER + " runs the pinned version": version is not None and version == pin_version,
+            # The version seen during the probe, not only now: an upgrade may have come after the probe.
+            WORKER + " ran the pinned version during the probe and runs it now":
+                version is not None and result["app_version"] == version == pin_version,
         }
         reasons = ["not proven: " + name for name, proven in proofs.items() if not proven]
         if not reasons:

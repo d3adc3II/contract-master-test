@@ -139,8 +139,8 @@ first gated upgrade.
   version, and the pin commit is the one pve-orchenv's `main` holds now. A missing,
   unreadable or older record is a refusal. (The manual plan's Gate 2 checks the server
   bind and repo ids, not a probe; its probe is Step 5.2.)
-- **Freeze:** disable the coordinator automation, then check the lease, runs and workers
-  again, because a turn may have started meanwhile; if one did, enable it and refuse. A
+- **Freeze:** disable the coordinator automation, then run every check again, because a
+  turn may have started, or run to its end, meanwhile; on any refusal, enable it. A
   coordinator somebody else disabled is a refusal. `unfreeze` enables it only when the gate
   froze it and RH3 is healthy on the target (runtime ready and connected, graph ready, CLI
   version, `doctor`); otherwise it stays frozen. A healthy service also proves the GNOME
