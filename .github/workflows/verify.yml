@@ -20,7 +20,7 @@ jobs:
             os: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: ${{ matrix.python }}
       # Test-only: cross-checks the built-in validator against a standard one.
