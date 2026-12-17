@@ -1,0 +1,162 @@
+#!/usr/bin/env python3
+"""Run the pinned self-hosted Renovate once per organization and check the result (D3S-190).
+
+Design: docs/plans/renovate-runner.md. Settings: config/renovate-runner.json.
+
+    renovate_run.py          dry run: Renovate writes nothing, and its token could not
+    renovate_run.py --live   create or update each repository's Dependency Dashboard issue
+
+The token never allows pushing code or opening a pull request. Prints a JSON report; exit 0 only if every
+repository is fine.
+"""
+import argparse
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+from contract_master import github_app  # noqa: E402
+from contract_master.contracts import ProviderError  # noqa: E402
+
+CONFIG = ROOT / "config/renovate-runner.json"
+LOGS = Path("~/.local/state/contract-master/renovate").expanduser()
+TIMEOUT_SECONDS = 1800  # per organization; an installation token lives for one hour
+DASHBOARD = "Dependency Dashboard"
+NO_CONFIG = "disabled-no-config"
+WARN, ERROR = 40, 50
+UNREADABLE = (ProviderError, KeyError, TypeError, ValueError, AttributeError)
+
+
+def mint(app, installation, live, http, key_reader, signer):
+    """An installation token for the listed repositories only: no code or pull request writes, ever."""
+    assertion = github_app.jwt(app["app_id"], key_reader(app["key_reference"]), signer=signer)
+    body = {"repositories": installation["repositories"],
+            "permissions": {"contents": "read", "pull_requests": "read", "vulnerability_alerts": "read",
+                            "metadata": "read", "issues": "write" if live else "read"}}
+    path = "/app/installations/" + str(installation["installation_id"]) + "/access_tokens"
+    token = http("POST", path, body, "Bearer " + assertion).get("token")
+    if not token:
+        raise ProviderError("GitHub did not return an installation token")
+    return token
+
+
+def text(output):
+    return output.decode(errors="replace") if isinstance(output, bytes) else output or ""
+
+
+def save(path, output, token):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.unlink(missing_ok=True)
+    with open(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as handle:
+        handle.write(output.replace(token, "***"))
+
+
+def execute(config, owner, repos, token, live, logs, run):
+    """Run the container; return its log lines and the reasons the run itself failed."""
+    settings = {"platform": "github", "repositories": repos, "onboarding": False, "requireConfig": "required",
+                "exitCodeForErrors": True, "force": config["force"]}
+    if not live:
+        settings["dryRun"] = "full"
+    env = dict(os.environ, RENOVATE_TOKEN=token, RENOVATE_CONFIG=json.dumps(settings), LOG_FORMAT="json",
+               LOG_LEVEL="info")
+    name = "renovate-" + owner
+    # Variables are passed by name, so the token is in no argument list. Rootless podman cannot create a
+    # systemd cgroup from an Orca session.
+    argv = ["podman", "run", "--rm", "--name", name, "--cgroups=disabled", "--cap-drop=all",
+            "--security-opt=no-new-privileges", "--env", "RENOVATE_TOKEN", "--env", "RENOVATE_CONFIG",
+            "--env", "LOG_FORMAT", "--env", "LOG_LEVEL", config["image"]]
+    errors = []
+    try:
+        result = run(argv, env=env, capture_output=True, text=True, timeout=TIMEOUT_SECONDS, check=False)
+        output, stderr = text(result.stdout), text(result.stderr)
+        if result.returncode:
+            errors.append("Renovate failed (exit " + str(result.returncode) + ")")
+    except subprocess.TimeoutExpired as expired:
+        output, stderr = text(expired.stdout), text(expired.stderr)
+        errors.append("Renovate timed out after " + str(TIMEOUT_SECONDS) + " s")
+        run(["podman", "rm", "--force", name], capture_output=True, timeout=60, check=False)
+    save(logs / (owner + ".log"), output + stderr, token)
+    return records(output), errors
+
+
+def records(output):
+    found = []
+    for line in output.splitlines():
+        try:
+            record = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(record, dict):
+            found.append(record)
+    return found
+
+
+def messages(lines, test):
+    return list(dict.fromkeys(": ".join(str(line[key]) for key in ("msg", "errorMessage") if line.get(key))
+                              for line in lines if test(line.get("level") or 0)))
+
+
+def judge(lines, read_issues, live):
+    """One repository's row: what Renovate logged for it and what GitHub shows afterwards."""
+    result = next((line.get("result") for line in lines if line.get("msg") == "Repository finished"), None)
+    row = {"result": result, "dashboard": None, "problems": messages(lines, lambda level: level >= ERROR),
+           "warnings": messages(lines, lambda level: WARN <= level < ERROR)}
+    if result is None:
+        row["problems"].append("Renovate did not finish this repository")
+    elif result not in ("done", NO_CONFIG):
+        row["problems"].append("Renovate ended with: " + str(result))
+    try:
+        issues = read_issues()
+        row["problems"] += ["unexpected open pull request: " + issue["html_url"] for issue in issues
+                            if "pull_request" in issue]
+        row["dashboard"] = next((issue["html_url"] for issue in issues if issue["title"] == DASHBOARD
+                                 and "pull_request" not in issue), None)
+    except UNREADABLE as exc:
+        row["problems"].append("could not read its issues on GitHub: " + (str(exc) or type(exc).__name__))
+        return row
+    if live and result == "done" and not row["dashboard"]:
+        row["problems"].append("no open " + DASHBOARD + " issue")
+    return row
+
+
+def run_all(config, live, logs, http=github_app.http, run=subprocess.run, key_reader=github_app.read_key,
+            signer=github_app.sign):
+    report = {"ok": False, "live": live, "version": config["version"], "repositories": {}, "errors": []}
+    for installation in config["installations"]:
+        owner = installation["owner"]
+        repos = [owner + "/" + name for name in installation["repositories"]]
+        token, lines, errors = None, [], []
+        try:
+            token = mint(config["app"], installation, live, http, key_reader, signer)
+            lines, errors = execute(config, owner, repos, token, live, logs, run)
+        except (ProviderError, OSError, subprocess.SubprocessError) as exc:
+            errors.append(str(exc))
+        errors += messages([line for line in lines if line.get("repository") not in repos],
+                           lambda level: level >= ERROR)
+        report["errors"] += [owner + ": " + error for error in errors]
+        for repo in repos:
+            def read_issues(path="/repos/" + repo + "/issues?state=open&per_page=100&creator="
+                            + config["app"]["slug"] + "%5Bbot%5D"):
+                if not token:
+                    raise ProviderError("no installation token")
+                return http("GET", path, None, "token " + token)
+            own = [line for line in lines if line.get("repository") == repo]
+            report["repositories"][repo] = judge(own, read_issues, live)
+    report["ok"] = not report["errors"] and not any(row["problems"] for row in report["repositories"].values())
+    return report
+
+
+def main(argv=None, runner=run_all):
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--live", action="store_true", help="write the Dependency Dashboard issues")
+    args = parser.parse_args(argv)
+    report = runner(json.loads(CONFIG.read_text()), args.live, LOGS)
+    print(json.dumps(report, indent=2))
+    return 0 if report["ok"] else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

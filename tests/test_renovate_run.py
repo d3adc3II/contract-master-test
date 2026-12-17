@@ -1,0 +1,240 @@
+"""scripts/renovate_run.py: one Renovate run per organization, dashboards only (D3S-190)."""
+import contextlib
+import importlib.util
+import io
+import json
+import stat
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+from contract_master.contracts import ROOT, ProviderError
+
+SPEC = importlib.util.spec_from_file_location("renovate_run", ROOT / "scripts/renovate_run.py")
+renovate = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(renovate)
+
+TOKEN = "ghs_secret"
+CONFIG = {
+    "version": "1.2.3", "image": "example/renovate@sha256:" + "a" * 64,
+    "app": {"slug": "bot", "app_id": 7, "key_reference": "op://vault/item/key"},
+    "installations": [{"owner": "one", "installation_id": 11, "repositories": ["a", "b"]},
+                      {"owner": "two", "installation_id": 22, "repositories": ["c"]}],
+    "force": {"automerge": False},
+}
+
+
+def line(repo, msg="Repository finished", level=30, **extra):
+    return json.dumps({"repository": repo, "msg": msg, "level": level, **extra})
+
+
+def finished(*repos, result="done"):
+    return "\n".join(line(repo, result=result) for repo in repos)
+
+
+class World:
+    """GitHub and podman stand-ins; `issues` is what GitHub lists for the App in each repository."""
+
+    def __init__(self):
+        self.logs = {"one": finished("one/a", "one/b"), "two": finished("two/c")}
+        self.codes, self.raises, self.refuse = {}, {}, None
+        self.issues = {repo: [self.dashboard(repo)] for repo in ("one/a", "one/b", "two/c")}
+        self.requests, self.runs = [], []
+
+    @staticmethod
+    def dashboard(repo, title="Dependency Dashboard"):
+        return {"title": title, "html_url": "https://github.com/" + repo + "/issues/1", "number": 1}
+
+    def http(self, method, path, body=None, auth=None):
+        self.requests.append((method, path, body, auth))
+        if method == "POST":
+            if path == "/app/installations/" + str(self.refuse) + "/access_tokens":
+                raise ProviderError("GitHub write failed (404): Not Found")
+            return {"token": TOKEN}
+        return self.issues[path.split("/repos/")[1].split("/issues")[0]]
+
+    def podman(self, argv, **options):
+        self.runs.append((argv, options))
+        if argv[1] == "rm":
+            return subprocess.CompletedProcess(argv, 0, "", "")
+        owner = argv[argv.index("--name") + 1].rsplit("renovate-", 1)[1]
+        if owner in self.raises:
+            raise self.raises[owner]
+        return subprocess.CompletedProcess(argv, self.codes.get(owner, 0), self.logs[owner], "")
+
+
+class RenovateRunTests(unittest.TestCase):
+    def setUp(self):
+        self.world = World()
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.logs = Path(temp.name) / "renovate"
+
+    def run_all(self, live=True):
+        return renovate.run_all(CONFIG, live, self.logs, http=self.world.http, run=self.world.podman,
+                                key_reader=lambda reference: b"key", signer=lambda data, key: b"signature")
+
+    def settings(self, index=0):
+        return json.loads(self.world.runs[index][1]["env"]["RENOVATE_CONFIG"])
+
+    def problems(self, report, repo):
+        return " ".join(report["repositories"][repo]["problems"])
+
+    def test_every_repository_with_a_dashboard_is_a_success(self):
+        report = self.run_all()
+        self.assertTrue(report["ok"], report)
+        self.assertEqual(sorted(report["repositories"]), ["one/a", "one/b", "two/c"])
+        self.assertEqual(report["repositories"]["two/c"]["dashboard"], "https://github.com/two/c/issues/1")
+
+    def test_token_covers_only_the_listed_repositories_and_cannot_write_code_or_pull_requests(self):
+        self.run_all()
+        body = next(body for method, path, body, _ in self.world.requests if "/22/" in path)
+        self.assertEqual(body["repositories"], ["c"])
+        self.assertEqual({name for name, level in body["permissions"].items() if level == "write"}, {"issues"})
+
+    def test_without_live_the_token_writes_nothing_and_renovate_dry_runs(self):
+        self.world.issues = {repo: [] for repo in self.world.issues}
+        report = self.run_all(live=False)
+        body = next(body for method, _, body, _ in self.world.requests if method == "POST")
+        self.assertNotIn("write", body["permissions"].values())
+        self.assertEqual(self.settings()["dryRun"], "full")
+        self.assertTrue(report["ok"], report)
+
+    def test_live_run_is_not_a_dry_run_and_never_onboards(self):
+        self.run_all()
+        settings = self.settings()
+        self.assertNotIn("dryRun", settings)
+        self.assertIs(settings["onboarding"], False)
+        self.assertEqual(settings["requireConfig"], "required")
+        self.assertEqual(settings["repositories"], ["one/a", "one/b"])
+        self.assertEqual(settings["force"], {"automerge": False})
+
+    def test_token_is_never_an_argument_and_never_in_the_saved_log(self):
+        self.world.logs["one"] += "\n" + line("one/a", msg="url " + TOKEN)
+        self.run_all()
+        argv, options = self.world.runs[0]
+        self.assertNotIn(TOKEN, " ".join(argv))
+        self.assertEqual(options["env"]["RENOVATE_TOKEN"], TOKEN)
+        saved = self.logs / "one.log"
+        self.assertIn("Repository finished", saved.read_text())
+        self.assertNotIn(TOKEN, saved.read_text())
+        self.assertEqual(stat.S_IMODE(saved.stat().st_mode), 0o600)
+
+    def test_container_gets_no_host_files(self):
+        self.run_all()
+        argv = self.world.runs[0][0]
+        self.assertFalse([arg for arg in argv if arg.startswith(("-v", "--volume", "--mount", "--privileged"))])
+        self.assertEqual(argv[-1], CONFIG["image"])
+
+    def test_repository_without_a_config_is_skipped_not_failed(self):
+        self.world.logs["two"] = finished("two/c", result="disabled-no-config")
+        self.world.issues["two/c"] = []
+        report = self.run_all()
+        self.assertTrue(report["ok"], report)
+        self.assertEqual(report["repositories"]["two/c"]["result"], "disabled-no-config")
+
+    def test_repository_that_never_finished_fails(self):
+        self.world.logs["one"] = finished("one/a")
+        report = self.run_all()
+        self.assertFalse(report["ok"])
+        self.assertIn("did not finish", self.problems(report, "one/b"))
+        self.assertEqual(report["repositories"]["one/a"]["problems"], [])
+
+    def test_other_result_than_done_fails(self):
+        self.world.logs["two"] = finished("two/c", result="config-validation")
+        self.assertIn("config-validation", self.problems(self.run_all(), "two/c"))
+
+    def test_missing_dashboard_fails_a_live_run(self):
+        self.world.issues["one/a"] = [World.dashboard("one/a", title="Something else")]
+        report = self.run_all()
+        self.assertFalse(report["ok"])
+        self.assertIn("no open Dependency Dashboard", self.problems(report, "one/a"))
+
+    def test_open_pull_request_by_the_app_fails_even_in_a_dry_run(self):
+        self.world.issues["two/c"].append({"title": "Update x", "html_url": "https://github.com/two/c/pull/9",
+                                           "number": 9, "pull_request": {}})
+        for live in (True, False):
+            with self.subTest(live=live):
+                report = self.run_all(live)
+                self.assertFalse(report["ok"])
+                self.assertIn("https://github.com/two/c/pull/9", self.problems(report, "two/c"))
+
+    def test_logged_error_fails_and_warning_is_only_reported(self):
+        self.world.logs["one"] += "\n" + line("one/a", "lookup broke", 50) + "\n" + line("one/b", "slow", 40)
+        report = self.run_all()
+        self.assertIn("lookup broke", self.problems(report, "one/a"))
+        self.assertEqual(report["repositories"]["one/b"]["problems"], [])
+        self.assertEqual(report["repositories"]["one/b"]["warnings"], ["slow"])
+
+    def test_failed_exit_is_reported_even_when_every_repository_finished(self):
+        self.world.codes["one"] = 3
+        report = self.run_all()
+        self.assertFalse(report["ok"])
+        self.assertIn("exit 3", " ".join(report["errors"]))
+
+    def test_error_outside_a_repository_names_its_cause(self):
+        self.world.logs["one"] = json.dumps({"msg": "Initialization error", "level": 60,
+                                             "errorMessage": "Authentication failure"})
+        self.assertIn("one: Initialization error: Authentication failure", self.run_all()["errors"])
+
+    def test_one_organization_failing_does_not_stop_the_other(self):
+        self.world.refuse = 11
+        report = self.run_all()
+        self.assertFalse(report["ok"])
+        self.assertIn("one: ", report["errors"][0])
+        self.assertEqual(report["repositories"]["two/c"]["problems"], [])
+        self.assertIn("did not finish", self.problems(report, "one/a"))
+
+    def test_timeout_removes_the_container_and_keeps_the_partial_log(self):
+        self.world.raises["one"] = subprocess.TimeoutExpired("podman", 1, output=finished("one/a").encode())
+        report = self.run_all()
+        self.assertIn("timed out", report["errors"][0])
+        name = self.world.runs[0][0][self.world.runs[0][0].index("--name") + 1]
+        self.assertIn(["podman", "rm", "--force", name], [argv for argv, _ in self.world.runs])
+        self.assertIn("Repository finished", (self.logs / "one.log").read_text())
+        self.assertTrue(report["repositories"]["two/c"]["dashboard"])
+
+    def test_unreadable_github_answer_is_a_failure_for_that_repository(self):
+        del self.world.issues["one/a"]
+        report = self.run_all()
+        self.assertFalse(report["ok"])
+        self.assertIn("could not read", self.problems(report, "one/a"))
+        self.assertEqual(report["repositories"]["one/b"]["problems"], [])
+
+    def test_main_prints_the_report_and_exits_by_result(self):
+        for ok, code in ((True, 0), (False, 1)):
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                result = renovate.main(["--live"], runner=lambda config, live, logs: {"ok": ok, "live": live})
+            self.assertEqual(result, code)
+            self.assertEqual(json.loads(out.getvalue()), {"ok": ok, "live": True})
+
+
+class RenovateRunnerConfigTests(unittest.TestCase):
+    def setUp(self):
+        self.config = json.loads((ROOT / "config/renovate-runner.json").read_text())
+        self.registry = json.loads((ROOT / "config/registry.json").read_text())["repositories"]
+
+    def test_runs_exactly_the_repositories_whose_tasks_may_add_a_renovate_config(self):
+        listed = {entry["owner"] + "/" + name for entry in self.config["installations"]
+                  for name in entry["repositories"]}
+        scoped = {repo for repo, policy in self.registry.items() if "renovate.json" in policy["allowed_scope"]}
+        self.assertEqual(listed, scoped)
+
+    def test_app_is_neither_the_pull_request_nor_the_merge_app(self):
+        others = {app["app_id"] for policy in self.registry.values() for app in policy["github_apps"].values()}
+        self.assertNotIn(self.config["app"]["app_id"], others)
+        self.assertTrue(self.config["app"]["key_reference"].startswith("op://"))
+
+    def test_image_is_pinned_by_digest(self):
+        self.assertRegex(self.config["image"], r"@sha256:[0-9a-f]{64}$")
+
+    def test_forced_settings_hold_for_security_updates_too(self):
+        for settings in (self.config["force"], self.config["force"]["vulnerabilityAlerts"]):
+            self.assertIs(settings["automerge"], False)
+            self.assertIs(settings["dependencyDashboardApproval"], True)
+
+
+if __name__ == "__main__":
+    unittest.main()

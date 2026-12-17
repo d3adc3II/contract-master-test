@@ -223,6 +223,23 @@ from its own systemd unit, never from an Orca worker:
 `~/.local/state/contract-master/orca-upgrade.json`; Ops watch reports it as
 `upgrade:<target>:<outcome>` until it is `done`.
 
+## Renovate runner
+
+`python3 scripts/renovate_run.py --live` runs the pinned self-hosted Renovate once for `d3hl`
+and once for `d3-corp` ([plan](../plans/renovate-runner.md), D3S-190) as the GitHub App
+`d3hl-renovate`. It creates or updates a Dependency Dashboard issue in each product
+repository. Its token cannot push code or open a pull request, so ticking a box on a
+dashboard does nothing yet. Without `--live` it is a dry run that writes nothing.
+
+The JSON report names every problem and the exit code is 0 only when every repository is
+fine; a repository without `renovate.json` is skipped (`disabled-no-config`). Logs are in
+`~/.local/state/contract-master/renovate/`. Version, image digest, repositories and forced
+settings are in `config/renovate-runner.json`. A new version needs a new digest and another
+look at the forced `vulnerabilityAlerts`, which replaces Renovate's defaults.
+
+One Orca automation starts it (Mondays 10:00 Asia/Singapore) with an agent that runs that
+one command and reports the result. Renovate has no scheduler of its own.
+
 ## Durable authority
 
 The manager SQLite database is local to one coordinator host, with WAL, full

@@ -1,0 +1,38 @@
+{
+  "version": "45.39.2",
+  "image": "ghcr.io/renovatebot/renovate@sha256:d3dacf3fea82ba643ade309b29016fc6afa153537339f44d39a9c718d22835a1",
+  "app": {
+    "slug": "d3hl-renovate",
+    "app_id": 6267590,
+    "key_reference": "op://contract-master/SSH Key-d3hl-renovate/private key"
+  },
+  "installations": [
+    {
+      "owner": "d3hl",
+      "installation_id": 194090037,
+      "repositories": ["pve-orchenv", "subscription-tracker"]
+    },
+    {
+      "owner": "d3-corp",
+      "installation_id": 194090198,
+      "repositories": ["action1-dashboard", "cf-mcp-gw", "corp-integrated-dashboard"]
+    }
+  ],
+  "force": {
+    "automerge": false,
+    "dependencyDashboardApproval": true,
+    "vulnerabilityAlerts": {
+      "groupName": null,
+      "schedule": [],
+      "dependencyDashboardApproval": true,
+      "automerge": false,
+      "minimumReleaseAge": null,
+      "rangeStrategy": "update-lockfile",
+      "commitMessageSuffix": "[SECURITY]",
+      "branchTopic": "{{{datasource}}}-{{{depNameSanitized}}}-vulnerability",
+      "prCreation": "immediate",
+      "vulnerabilityFixStrategy": "lowest",
+      "prConcurrentLimit": 0
+    }
+  }
+}
