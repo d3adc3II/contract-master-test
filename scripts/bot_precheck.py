@@ -54,8 +54,13 @@ def run_command(argv, deadline, text=False):
     remaining = deadline - time.monotonic()
     if remaining < 1:
         raise TimeoutError("precheck time budget spent before: " + " ".join(argv[:4]))
-    done = subprocess.run(argv, cwd=ROOT, capture_output=True, text=True, timeout=min(COMMAND_SECONDS, remaining),
-                          check=True)
+    try:
+        done = subprocess.run(argv, cwd=ROOT, capture_output=True, text=True, timeout=min(COMMAND_SECONDS, remaining),
+                              check=True)
+    except subprocess.TimeoutExpired as exc:
+        if remaining < COMMAND_SECONDS:  # the budget ran out, which says nothing about the command's target
+            raise TimeoutError("precheck time budget spent during: " + " ".join(argv[:4])) from exc
+        raise
     if text:
         return done.stdout
     data = json.loads(done.stdout)

@@ -5,6 +5,7 @@ import io
 import json
 import subprocess
 import tempfile
+import time
 import unittest
 from datetime import datetime
 from pathlib import Path
@@ -113,6 +114,10 @@ class FindingTests(unittest.TestCase):
     def test_command_past_the_deadline_is_not_started(self):
         with self.assertRaises(TimeoutError):
             precheck.run_command(["false"], deadline=0)
+
+    def test_command_cut_short_by_the_deadline_is_a_spent_budget(self):
+        with self.assertRaises(TimeoutError):
+            precheck.run_command(["sleep", "5"], deadline=time.monotonic() + 1.2)
 
     def test_incomplete_brief_is_a_finding(self):
         self.assertEqual(precheck.ops_findings(ops(complete=False), NOW), {"brief:incomplete"})
