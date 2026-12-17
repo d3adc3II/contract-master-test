@@ -388,17 +388,36 @@ def review_refresh(store, registry, args):
                                                          governance.git_run)
 
 
-def review_scan(store, registry, args, reader=None):
-    """Discover open PRs from a clean checkout whose HEAD is the trusted base tip."""
+def checkout_head(args, command):
+    """HEAD of the clean checkout whose own config/registry.json is in use."""
     if Path(args.registry).resolve() != (ROOT / "config/registry.json").resolve():
-        raise ContractError("review-scan requires the checkout's config/registry.json")
+        raise ContractError(command + " requires the checkout's config/registry.json")
     if not clean_checkout(ROOT):
-        raise ContractError("review-scan requires a clean checkout")
+        raise ContractError(command + " requires a clean checkout")
     head = subprocess.run(["git", "-C", str(ROOT), "rev-parse", "HEAD"],
                           capture_output=True, text=True, check=False)
     if head.returncode:
-        raise ContractError("review-scan cannot read checkout HEAD")
-    checkout = head.stdout.strip()
+        raise ContractError(command + " cannot read checkout HEAD")
+    return head.stdout.strip()
+
+
+def trusted_checkout(registry, args, reader):
+    """Prove, as review-scan does, that the registry in use is the governance base tip's."""
+    head = checkout_head(args, args.command)
+    governed = [(repo_id, repo) for repo_id, repo in registry["repositories"].items()
+                if governance.enabled_for(repo, "governance_review")]
+    if not governed:
+        raise ContractError("No governance repository proves the registry checkout is current")
+    for repo_id, repo in governed:
+        if reader.base_tip(github_app.repo_name(repo["url"]), github_app.base_branch(repo)) != head:
+            raise ContractError("Registry checkout is not the base branch tip of " + repo_id
+                                + "; run review-refresh first")
+    return head
+
+
+def review_scan(store, registry, args, reader=None):
+    """Discover open PRs from a clean checkout whose HEAD is the trusted base tip."""
+    checkout = checkout_head(args, "review-scan")
 
     def root_ok(tip):
         return tip == checkout
@@ -448,12 +467,21 @@ def review_merge(store, registry, args):
     if not args.live:
         return {"dry_run": True, "phase": record["phase"], "head_sha": record["head_sha"],
                 "steps": steps, "blockers": github_app.problems(repo)}
+    try:
+        governance.policy(registry, record["repo"])
+    except ContractError as refusal:
+        # Without review authority only a read-back is left: a merge GitHub already made keeps its receipt.
+        try:
+            return engine.recover(args.lease, args.key, github.GitHub())
+        except ContractError as exc:
+            raise ContractError(str(refusal) + "; no merge to recover: " + str(exc)) from None
     blockers = github_app.problems(repo)
     if not registry["automation_enabled"] or not repo.get("merge_gate_audited") or blockers:
         raise ContractError("Live governance merge is not enabled: "
                             + "; ".join(blockers or ["activation gates"]))
-    governance.policy(registry, record["repo"])
     reader = governance.GitHubReader()
+    # A stale checkout could still hold a policy that the owner has since narrowed.
+    trusted_checkout(registry, args, reader)
     name = github_app.repo_name(repo["url"])
     def read_base_tip():
         return reader.base_tip(name, github_app.base_branch(repo))

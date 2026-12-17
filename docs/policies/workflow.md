@@ -184,6 +184,17 @@ merged commit before the record is `done`; as for tasks, the snapshot checks are
 rerun when the merged tree equals the verified head's tree (`review-confirm --workspace`). Changes to `governance_review` itself and
 every registry field outside the registered `registry_fields` stay human-merged.
 
+### Dependency PRs
+
+A product repository may register an enabled `dependency_review` block. `review-scan` then
+also records the Renovate App's open PRs there, and they follow the same `review-*` steps
+and gates as a governance PR, with no task and no Linear write. A PR is eligible only when
+its author is a registered Bot, its branch starts with `renovate/`, every changed file is in
+`allowed_paths` (manifests and lockfiles), and GitHub itself signed every commit as that
+Bot's. A person's commit, another author or any other file leaves the PR to a person. PRs by
+anyone else in that repository get no record. Renovate cannot act on corrections, so the
+first "changes" verdict escalates. Changes to `dependency_review` itself stay human-merged.
+
 ## Trust
 
 The manager API is **coordinator-only**. Workers return JSON and artifacts; they do

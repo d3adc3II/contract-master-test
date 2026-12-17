@@ -34,8 +34,13 @@ path; it never dispatches tasks or writes Linear. Only the registered
 `registry_fields` of an existing repository may change through this path. Every
 other registry change — top-level keys, adding or removing a repository,
 `merge_identity`, `github_apps`, `credential_references`, `merge_gate_audited`,
-`governance_review` itself, `linear_projects`, `url` and `base_ref` — stays
-human-merged.
+`governance_review` and `dependency_review` themselves, `linear_projects`, `url` and
+`base_ref` — stays human-merged.
+
+A product repository may opt in to merging Renovate's PRs with a `dependency_review` block:
+`enabled`, `authors` (Bots only), `allowed_paths` (manifests and lockfiles only) and check
+IDs. A repository registers one of the two blocks, never both
+([workflow](../policies/workflow.md#dependency-prs)).
 
 ## Choosing a runner
 
