@@ -162,7 +162,7 @@ Codex; the agent only reports and plays no part in task verification:
 | Intake desk | `10891a78-8939-40b3-9c1a-e9dba4550207` | `linear.issue_created`, `linear.issue_moved` in D3S | the same checks for that issue |
 | PR desk | `b131debd-c1bc-43b6-a927-e38048cdbeba` | weekdays 09:00-18:00, every 30 minutes, when the `prs` precheck finds a change | every check suite on each open PR's head SHA, a human's `CHANGES_REQUESTED`, merged `task/…` PRs still awaiting Claude's final confirmation |
 | PR desk | `bcb8b7f0-def8-446c-a5fd-187f442040af` | `github.pr_opened`, `github.ci_failed`, `github.review`, `github.pr_merged` in the six registered repositories | the same checks for that PR |
-| Ops watch | `b70ed51c-dead-49f0-8810-2261c46c2e46` | hourly, when the `ops` precheck finds a change or the 08:00 summary is due | `doctor` blockers, workers gone without `worker_done`, escalations, idle tasks, a missed coordinator run; pending Orca skill updates on RH3; once a day workspace cleanup candidates and RH3's Orca version; RH1 retired from drift monitoring |
+| Ops watch | `b70ed51c-dead-49f0-8810-2261c46c2e46` | hourly, when the `ops` precheck finds a change or the 08:00 summary is due | `doctor` blockers, workers gone without `worker_done`, escalations, idle tasks, a missed coordinator run; pending Orca skill updates on RH3; alma-worker unreachable or its Orca version differing from RH3 or the pve-orchenv pin; once a day workspace cleanup candidates and RH3's Orca version; RH1 retired from drift monitoring |
 | Owner briefing | `1595e58f-8cbc-4795-b148-be1a515f361d` | weekdays 08:30 | one briefing built from the three bots above |
 
 Event automations use `--results-to chat`: the default for an automation that only
@@ -180,7 +180,12 @@ its findings with the previous run's (state in `~/.local/state/contract-master/`
 exits 0 to start the agent on a new or resolved finding, or for Ops watch's first run
 on or after 08:00; otherwise it exits 1 and Orca records the run as `skipped_precheck`.
 The `ops` mode also validates `orca --version` and reads `orca skills update --all --dry-run --json` on RH3
-(findings `skills:rh3:<skill>:<change>`). RH1 is retired from drift monitoring: no SSH probes,
+(findings `skills:rh3:<skill>:<change>`). It asks alma-worker only for
+`orca status --environment alma-worker --json` and reports `orca:alma-worker:unreachable`,
+`orca:skew:rh3=<v>,alma-worker=<v>` when the two versions differ, and
+`orca:pin:alma-worker=<v>,pve-orchenv=<v>` when the version differs from
+`worker_host_orca_version` in the local pve-orchenv checkout's `origin/main` (as last
+fetched; not compared when that checkout is unreadable). RH1 is retired from drift monitoring: no SSH probes,
 version comparisons or skill checks run against it. Previously recorded RH1 findings age out
 as resolved on the next successful precheck.
 Any other script error starts the agent. Orca runs a precheck only before scheduled runs, so

@@ -5,9 +5,9 @@ Design: docs/plans/bot-precheck.md. Exit 0 starts the agent, exit 1 skips the ru
 without timestamps, compared with the last run's set in a state file. A new finding wakes the bot, and so does a
 resolved one, except `merged:` findings, which only age out. `ops` also wakes on the first run on or after 08:00
 Singapore time each day, for the daily summary. `ops` also validates the coordinator host (RH3) Orca version
-and reports every Orca skill that `orca skills update --dry-run` would change there. RH1 is retired from
-monitoring and is never contacted. Any error prints the reason and
-exits 0, leaving the state file as it was: a broken check wakes the bot rather than hiding a problem.
+and reports every Orca skill that `orca skills update --dry-run` would change there, and asks alma-worker for its
+status only: unreachable, a version other than RH3's, or one other than the pve-orchenv pin is a finding. RH1 is
+retired from monitoring and is never contacted. Any error prints the reason and exits 0, leaving the state file as it was: a broken check wakes the bot rather than hiding a problem.
 
     python3 scripts/bot_precheck.py ops|prs [--state-dir DIR]
 """
@@ -35,6 +35,10 @@ BUDGET_SECONDS = 100  # under the automation's --precheck-timeout 120: Orca skip
 COMMAND_SECONDS = 50
 SKILLS_DRY_RUN = "skills update --all --dry-run --json"
 VERSION = re.compile(r"\d+\.\d+\.\d+")
+WORKER = "alma-worker"
+PVE_ORCHENV = ROOT.parent / "pve-orchenv"
+WORKER_PIN = "origin/main:ansible/roles/worker_host/vars/main.yml"
+PIN_LINE = re.compile(r"^worker_host_orca_version:.*$", re.MULTILINE)
 
 
 def orca():
@@ -50,8 +54,13 @@ def run_command(argv, deadline, text=False):
     remaining = deadline - time.monotonic()
     if remaining < 1:
         raise TimeoutError("precheck time budget spent before: " + " ".join(argv[:4]))
-    done = subprocess.run(argv, cwd=ROOT, capture_output=True, text=True, timeout=min(COMMAND_SECONDS, remaining),
-                          check=True)
+    try:
+        done = subprocess.run(argv, cwd=ROOT, capture_output=True, text=True, timeout=min(COMMAND_SECONDS, remaining),
+                              check=True)
+    except subprocess.TimeoutExpired as exc:
+        if remaining < COMMAND_SECONDS:  # the budget ran out, which says nothing about the command's target
+            raise TimeoutError("precheck time budget spent during: " + " ".join(argv[:4])) from exc
+        raise
     if text:
         return done.stdout
     data = json.loads(done.stdout)
@@ -102,10 +111,35 @@ def skill_findings(host, plan):
     return found
 
 
+def worker_findings(run, rh3):
+    """Compare alma-worker's Orca version with RH3 and with the pve-orchenv pin (read-only).
+
+    The pin comes from the local pve-orchenv checkout's `origin/main`, as last fetched; without one it is not compared.
+    """
+    try:
+        runtime = run([orca(), "status", "--environment", WORKER, "--json"])["runtime"]
+    except (subprocess.SubprocessError, RuntimeError):
+        return {"orca:" + WORKER + ":unreachable"}
+    if not runtime.get("reachable"):
+        return {"orca:" + WORKER + ":unreachable"}
+    worker = versions(str(runtime.get("appVersion")), 1)[0]
+    found = set()
+    if worker != rh3:
+        found.add("orca:skew:rh3={},{}={}".format(rh3, WORKER, worker))
+    try:
+        pins = run(["git", "-C", str(PVE_ORCHENV), "show", WORKER_PIN], text=True)
+    except subprocess.CalledProcessError:
+        return found
+    pin = versions("\n".join(PIN_LINE.findall(pins)), 1)[0]
+    if worker != pin:
+        found.add("orca:pin:{}={},pve-orchenv={}".format(WORKER, worker, pin))
+    return found
+
+
 def host_findings(run):
-    """Validate RH3 Orca and report its pending skill updates (read-only); RH1 is retired."""
-    versions(run([orca(), "--version"], text=True), 1)
-    return skill_findings("rh3", run([orca()] + SKILLS_DRY_RUN.split()))
+    """Report RH3's pending skill updates and alma-worker's version drift (read-only); RH1 is retired."""
+    rh3 = versions(run([orca(), "--version"], text=True), 1)[0]
+    return skill_findings("rh3", run([orca()] + SKILLS_DRY_RUN.split())) | worker_findings(run, rh3)
 
 
 def check_state(item):

@@ -3,7 +3,9 @@ import contextlib
 import importlib.util
 import io
 import json
+import subprocess
 import tempfile
+import time
 import unittest
 from datetime import datetime
 from pathlib import Path
@@ -39,8 +41,21 @@ def skills(*ops_by_skill, not_installed=()):
         {"name": name, "ops": [{"path": "/x/" + name, "kind": kind}]} for name, kind in ops_by_skill]}}
 
 
+def alma(version="1.4.302", reachable=True):
+    """`orca status --environment alma-worker --json` result."""
+    return {"runtime": {"reachable": reachable, "appVersion": version}}
+
+
+def pin(version):
+    return "worker_host_opencode_version: \"2.1.4\"\nworker_host_orca_version: \"" + version + "\"\n"
+
+
+ALMA = "orca status --environment alma-worker --json"
+PIN = "show origin/main:ansible/roles/worker_host/vars/main.yml"
 QUIET_HOSTS = {
     "orca --version": "1.4.302\n",
+    ALMA: alma(),
+    PIN: pin("1.4.302"),
     "orca skills update --all --dry-run --json": skills(("orca-cli", "keep")),
 }
 
@@ -99,6 +114,10 @@ class FindingTests(unittest.TestCase):
     def test_command_past_the_deadline_is_not_started(self):
         with self.assertRaises(TimeoutError):
             precheck.run_command(["false"], deadline=0)
+
+    def test_command_cut_short_by_the_deadline_is_a_spent_budget(self):
+        with self.assertRaises(TimeoutError):
+            precheck.run_command(["sleep", "5"], deadline=time.monotonic() + 1.2)
 
     def test_incomplete_brief_is_a_finding(self):
         self.assertEqual(precheck.ops_findings(ops(complete=False), NOW), {"brief:incomplete"})
@@ -159,6 +178,47 @@ class HostFindingTests(unittest.TestCase):
     def test_local_failure_still_raises(self):
         with self.assertRaises(RuntimeError):
             precheck.host_findings(hosts(**{"orca --version": RuntimeError("orca missing")}))
+
+    def test_alma_worker_version_skew_against_rh3(self):
+        run = hosts(**{ALMA: alma("1.4.299"), PIN: pin("1.4.299")})
+        self.assertEqual(precheck.host_findings(run), {"orca:skew:rh3=1.4.302,alma-worker=1.4.299"})
+
+    def test_alma_worker_version_differs_from_the_pve_orchenv_pin(self):
+        run = hosts(**{PIN: pin("1.4.281")})
+        self.assertEqual(precheck.host_findings(run), {"orca:pin:alma-worker=1.4.302,pve-orchenv=1.4.281"})
+
+    def test_unreachable_alma_worker_is_a_finding_not_an_error(self):
+        for answer in (alma(None, reachable=False), RuntimeError("not ok"),
+                       subprocess.CalledProcessError(1, "orca"), subprocess.TimeoutExpired("orca", 50)):
+            with self.subTest(answer=answer):
+                self.assertEqual(precheck.host_findings(hosts(**{ALMA: answer})), {"orca:alma-worker:unreachable"})
+
+    def test_reachable_alma_worker_without_a_version_still_raises(self):
+        with self.assertRaises(ValueError):
+            precheck.host_findings(hosts(**{ALMA: alma(None)}))
+
+    def test_spent_time_budget_is_not_reported_as_unreachable(self):
+        with self.assertRaises(TimeoutError):
+            precheck.host_findings(hosts(**{ALMA: TimeoutError("budget spent")}))
+
+    def test_unreadable_pve_orchenv_checkout_skips_only_the_pin_check(self):
+        run = hosts(**{ALMA: alma("1.4.299"), PIN: subprocess.CalledProcessError(128, "git")})
+        self.assertEqual(precheck.host_findings(run), {"orca:skew:rh3=1.4.302,alma-worker=1.4.299"})
+
+    def test_pin_file_without_the_pin_still_raises(self):
+        with self.assertRaises(ValueError):
+            precheck.host_findings(hosts(**{PIN: "worker_host_opencode_version: \"2.1.4\"\n"}))
+
+    def test_alma_worker_is_only_ever_asked_for_its_status(self):
+        calls = []
+
+        def run(argv, text=False):
+            calls.append(argv)
+            return hosts()(argv, text=text)
+
+        precheck.host_findings(run)
+        self.assertEqual([argv[1:] for argv in calls if "alma-worker" in argv],
+                         [["status", "--environment", "alma-worker", "--json"]])
 
     def test_run_command_text_mode_returns_stdout(self):
         self.assertEqual(precheck.run_command(["echo", "1.4.302"], deadline=10 ** 12, text=True), "1.4.302\n")

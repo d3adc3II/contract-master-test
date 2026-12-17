@@ -31,6 +31,8 @@ class BotPrecheckDocsTests(unittest.TestCase):
         self.assertIn("scripts/bot_precheck.py prs", text)
         self.assertIn("orca skills update --all --dry-run --json", text)
         self.assertIn("RH1 is retired from drift monitoring", text)
+        self.assertIn("orca status --environment alma-worker --json", text)
+        self.assertIn("orca:alma-worker:unreachable", text)
         self.assertIn("skipped_precheck", text)
         self.assertIn("only before scheduled runs", text)
 
