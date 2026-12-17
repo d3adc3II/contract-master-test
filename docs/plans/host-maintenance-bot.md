@@ -177,11 +177,11 @@ first gated upgrade.
   governance PR; neither the swap nor the gate commits it.
 - **Policy change (manual manager change):** orca.md "Orca upgrades on RH3" and one row in
   the ownership table of `workflow.md`. The guard is unchanged.
-- **Still missing:** the probe harness that writes
+- **Probe harness:** `scripts/alma_worker_probe.py` writes
   `probe-isolation/<dispatch-id>.json` ([runner
-  verification](../operations/runner-verification.md#alma-worker-upgrade-probe-isolation-result))
-  is not built, so `record-probe` has no input and the gate refuses every upgrade until
-  it exists. The runner model stays in the runner-verification.md evidence: no read-only
+  verification](../operations/runner-verification.md#alma-worker-upgrade-probe-isolation-result)).
+  It has not yet run against a real Dispatch; until one passes and is recorded, the gate
+  refuses every upgrade. The runner model stays in the runner-verification.md evidence: no read-only
   Orca output reports it.
 
 ### Part B — Renovate onboarding (detection, no PRs yet)

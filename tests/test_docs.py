@@ -44,6 +44,7 @@ class OrcaUpgradeGateDocsTests(unittest.TestCase):
         self.assertIn("scripts/orca_upgrade_gate.py unfreeze --target", orca)
         self.assertIn("OrcaUP's swap script does not call the gate yet", orca)
         self.assertIn("OrcaUP swap", flat(read("docs/policies/workflow.md")))
+        self.assertIn("scripts/alma_worker_probe.py <dispatch-id>", read("docs/operations/runner-verification.md"))
         self.assertIn("scripts/orca_upgrade_gate.py", read("docs/plans/host-maintenance-bot.md"))
 
 
