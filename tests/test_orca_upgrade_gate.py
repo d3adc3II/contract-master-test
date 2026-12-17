@@ -35,7 +35,7 @@ class Host:
 
     def __init__(self, **overrides):
         self.enabled, self.calls, self.on_disable, self.show_fails = True, [], None, False
-        self.enable_fails, self.unreadable, self.edits_before = False, False, 0
+        self.enable_fails, self.unreadable, self.edits_before, self.on_enable = False, False, 0, None
         self.answers = {
             "turn-check": {"free": True},
             "doctor": {"blockers": []},
@@ -64,6 +64,8 @@ class Host:
             self.enabled = "--enabled" in argv
             if not self.enabled and self.on_disable:
                 self.on_disable(self)
+            if self.enabled and self.on_enable:
+                self.on_enable(self)
             return {"automation": {"enabled": self.enabled}}
         if "automations show" in joined:
             # show_fails: only the read-back after an edit by the current command fails.
@@ -428,6 +430,31 @@ class UnfreezeTests(GateCase):
                 self.assertIn("doctor: x", result["reasons"])
                 wanted = "the coordinator is enabled" if readable else "it may be enabled"
                 self.assertTrue(any(wanted in reason for reason in result["reasons"]), result)
+
+    def test_hold_placed_before_the_read_back_is_kept(self):
+        def held(host):
+            host.enabled = False
+
+        def held_after_a_timeout(host):
+            host.enabled = False
+            raise subprocess.TimeoutExpired("orca", 50)
+
+        for during in ("freeze", "unfreeze"):
+            for hold in (held, held_after_a_timeout):
+                with self.subTest(during=during, hold=hold.__name__):
+                    if during == "freeze":
+                        host = Host()
+                        host.on_disable = lambda h: h.answers.update({"turn-check": FAILED})
+                    else:
+                        host = self.frozen()
+                    host.on_enable = hold
+                    self.assertEqual(self.main(host, during, "--target", NEW)[0], 1)
+                    host.on_enable, edits = None, len(host.edits())
+                    code, result = self.main(host, "unfreeze", "--target", NEW if during == "unfreeze" else OLD)
+                    self.assertEqual(code, 1)
+                    self.assertIn("someone else may have disabled it", result["reasons"][0])
+                    self.assertEqual((host.enabled, len(host.edits())), (False, edits))
+                    (self.dir / "orca-upgrade.json").unlink()
 
     def test_enable_that_never_took_effect_can_be_repeated(self):
         host = self.frozen()
