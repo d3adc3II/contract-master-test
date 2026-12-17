@@ -198,6 +198,31 @@ disabled on 2026-12-03; Backlog cleanup, Project briefing, OrcaUP and Pull reque
 review had none active. A bot is never a second scheduler for tasks: only the
 coordinator automation above triages, plans and dispatches.
 
+## Orca upgrades on RH3
+
+OrcaUP's root script in `/opt/orca` swaps the app. **OrcaUP's swap script does not call
+the gate yet, so upgrades still run without these checks and without a freeze.** Once it
+does ([plan, Part A2](../plans/host-maintenance-bot.md)), it will call the gate as `d3`
+from its own systemd unit, never from an Orca worker:
+
+1. After the checksum, before stopping `orca-serve.service`:
+   `python3 scripts/orca_upgrade_gate.py freeze --target <new>`. Non-zero: abort the
+   swap. The coordinator was left or put back enabled, unless a reason says it may still
+   be disabled (or was already): then a person checks RH3 and runs
+   `orca automations edit c0e63d16-c147-40b2-bb1b-5698891f2ff0 --enabled`.
+2. After its readiness check passes: `python3 scripts/orca_upgrade_gate.py unfreeze
+   --target <new>`. Non-zero: the coordinator stays disabled for a person, unless a
+   reason says it is or may be enabled. `unfreeze` is safe to repeat: it never enables a
+   coordinator that someone else may have disabled since; a person then enables it with
+   the command above and runs `unfreeze` again.
+3. After a rollback, or a stop failure, it does not unfreeze. A person checks RH3 and
+   runs `unfreeze --target <running version>`.
+
+`check --target <new>` prints the same reasons without changing anything.
+`record-probe <dispatch-id>` records a passed alma-worker probe. The outcome is in
+`~/.local/state/contract-master/orca-upgrade.json`; Ops watch reports it as
+`upgrade:<target>:<outcome>` until it is `done`.
+
 ## Durable authority
 
 The manager SQLite database is local to one coordinator host, with WAL, full

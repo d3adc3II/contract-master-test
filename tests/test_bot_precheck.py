@@ -285,6 +285,16 @@ class MainTests(unittest.TestCase):
             self.assertEqual(self.main(directory, "ops", ops())[0], 0)
             self.assertEqual(self.main(directory, "ops", ops())[0], 1)
 
+    def test_main_ops_reports_an_upgrade_gate_outcome_until_it_is_done(self):
+        with tempfile.TemporaryDirectory() as directory:
+            self.main(directory, "ops", ops())
+            gate = Path(directory) / "orca-upgrade.json"
+            for outcome, expected in (("failed", ["upgrade:1.4.315:failed"]), ("done", [])):
+                gate.write_text(json.dumps({"target": "1.4.315", "outcome": outcome}))
+                self.assertEqual(self.main(directory, "ops", ops())[0], 0)
+                state = json.loads((Path(directory) / "bot-precheck-ops.json").read_text())
+                self.assertEqual(state["findings"], expected)
+
     def test_main_error_wakes_and_keeps_state(self):
         with tempfile.TemporaryDirectory() as directory:
             self.main(directory)

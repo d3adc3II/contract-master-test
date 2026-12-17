@@ -13,6 +13,7 @@
 | Codex App (`d3hl-codex`) | Posts `codex-verification`, approves and merges the exact verified head; a GitHub App, independent of any Codex subscription |
 | CodeRabbit | Advisory PR review; its unresolved comments are verifier input, not a gate |
 | Human | Approves Claude-written Linear issues by removing `needs-approval`; handles escalations only (unresolved verification, provider errors, scope disputes); may veto a PR by requesting changes |
+| OrcaUP swap | Orca app and skills on the coordinator host (RH3), each version started by the owner, only after `scripts/orca_upgrade_gate.py` passes and freezes the coordinator ([not connected yet](../operations/orca.md#orca-upgrades-on-rh3)) |
 | Target repository | Product implementation, tests, architecture, product docs and API contracts |
 
 The manager records eligibility and state; it has no timer, background poller,

@@ -37,6 +37,16 @@ class BotPrecheckDocsTests(unittest.TestCase):
         self.assertIn("only before scheduled runs", text)
 
 
+class OrcaUpgradeGateDocsTests(unittest.TestCase):
+    def test_gate_is_documented_where_the_swap_is_owned(self):
+        orca = flat(read("docs/operations/orca.md"))
+        self.assertIn("scripts/orca_upgrade_gate.py freeze --target", orca)
+        self.assertIn("scripts/orca_upgrade_gate.py unfreeze --target", orca)
+        self.assertIn("OrcaUP's swap script does not call the gate yet", orca)
+        self.assertIn("OrcaUP swap", flat(read("docs/policies/workflow.md")))
+        self.assertIn("scripts/orca_upgrade_gate.py", read("docs/plans/host-maintenance-bot.md"))
+
+
 class VerifierDocsTests(unittest.TestCase):
     def test_coordinator_prompt_runs_antigravity_through_the_wrapper(self):
         prompt = section("Verification")
