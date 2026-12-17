@@ -10,13 +10,14 @@ over the admin SSH alias; the worker's own report plays no part. The result goes
 (docs/operations/runner-verification.md, "alma-worker upgrade probe isolation result"). Exit 0 only for a pass.
 """
 import argparse
+import fcntl
+import http.client
 import json
 import re
 import shlex
 import subprocess
 import sys
 import time
-import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -46,12 +47,18 @@ def ask_worker(terminal):
 
 
 def endpoint_answers():
-    """RH3 must get a real answer, or a blocked worker looks the same as an endpoint that is down."""
+    """RH3 must get a real answer, or a blocked worker looks the same as an endpoint that is down.
+
+    A direct connection only: a proxy from the environment or a redirect could answer 200 for an endpoint
+    that is down."""
+    connection = http.client.HTTPConnection(HOST, PORT, timeout=5)
     try:
-        with urllib.request.urlopen("http://{}:{}/".format(HOST, PORT), timeout=5) as response:
-            return response.status == 200
-    except (OSError, ValueError):
+        connection.request("GET", "/")
+        return connection.getresponse().status == 200
+    except (OSError, http.client.HTTPException):
         return False
+    finally:
+        connection.close()
 
 
 def worker_version(run):
@@ -75,6 +82,18 @@ def open_terminal(run, dispatch):
 def probe(dispatch, directory, run, ask, answer):
     if not gate.DISPATCH.fullmatch(dispatch):
         raise gate.Refused("not a Dispatch id: " + dispatch)
+    lock = directory / "probe-isolation" / (dispatch + ".lock")
+    lock.parent.mkdir(parents=True, exist_ok=True)
+    with open(lock, "a") as held:
+        # One probe per Dispatch at a time, so a passing run publishes its own result.
+        try:
+            fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise gate.Refused("another probe of this Dispatch is running") from None
+        return checked(dispatch, directory, run, ask, answer)
+
+
+def checked(dispatch, directory, run, ask, answer):
     terminal = open_terminal(run, dispatch)
     version, before, error = worker_version(run), answer(), None
     try:

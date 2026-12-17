@@ -1,5 +1,6 @@
 """scripts/alma_worker_probe.py and its remote half: prove a Dispatch is isolated from RH3 (D3S-192)."""
 import contextlib
+import http.server
 import importlib.util
 import io
 import json
@@ -7,6 +8,7 @@ import os
 import socket
 import subprocess
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -20,6 +22,10 @@ def load(name):
     spec.loader.exec_module(module)
     return module
 
+
+if os.name != "posix":
+    raise unittest.SkipTest("the alma-worker probe runs on Linux only (pwd, fcntl, /proc)")
+import fcntl  # noqa: E402
 
 probe, remote = load("alma_worker_probe"), load("alma_worker_probe_remote")
 DISPATCH, TERMINAL = "ctx_0123456789ab", "term_ca1a43cf"
@@ -123,12 +129,22 @@ class HarnessTests(unittest.TestCase):
             with self.subTest(local=orca.local, far=orca.far):
                 self.assertEqual(self.main(orca), 1)
                 self.assertEqual(self.events, [])
-                self.assertFalse((self.dir / "probe-isolation").exists())
+                self.assertFalse((self.dir / "probe-isolation" / (DISPATCH + ".json")).exists())
 
     def test_dispatch_id_cannot_leave_the_result_directory(self):
         orca = Orca()
         self.assertEqual(self.main(orca, dispatch="../x"), 1)
         self.assertEqual(orca.calls, [])
+
+    def test_second_probe_of_the_same_dispatch_is_refused_while_one_runs(self):
+        lock = self.dir / "probe-isolation" / (DISPATCH + ".lock")
+        lock.parent.mkdir(parents=True)
+        with open(lock, "a") as held:
+            fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            self.assertEqual(self.main(), 1)
+        self.assertEqual(self.events, [])
+        self.assertFalse((self.dir / "probe-isolation" / (DISPATCH + ".json")).exists())
+        self.assertEqual(self.main(), 0, "the lock is released with the first run")
 
     def test_harness_only_reads_from_orca(self):
         orca = Orca()
@@ -144,6 +160,53 @@ class HarnessTests(unittest.TestCase):
                               capture_output=True, check=True)
         self.assertIn(TERMINAL, done.stdout)
         self.assertTrue(done.stdout.strip().endswith(str(len(script))))
+
+
+class Answer(http.server.BaseHTTPRequestHandler):
+    status = 200
+
+    def do_GET(self):
+        self.send_response(self.status)
+        self.send_header("Location", "http://127.0.0.1:9/")
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+    def log_message(self, *args):
+        pass
+
+
+class EndpointTests(unittest.TestCase):
+    def serve(self, status):
+        handler = type("Handler", (Answer,), {"status": status})
+        server = http.server.HTTPServer(("127.0.0.1", 0), handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        return server.server_address[1]
+
+    def answers(self, port, proxy=None):
+        env = {"no_proxy": "", "NO_PROXY": ""}
+        if proxy:
+            env.update(http_proxy="http://127.0.0.1:" + str(proxy), HTTP_PROXY="http://127.0.0.1:" + str(proxy))
+        with mock.patch.dict(os.environ, env), mock.patch.object(probe, "HOST", "127.0.0.1"), \
+                mock.patch.object(probe, "PORT", port):
+            return probe.endpoint_answers()
+
+    @staticmethod
+    def closed_port():
+        with socket.socket() as spare:
+            spare.bind(("127.0.0.1", 0))
+            return spare.getsockname()[1]
+
+    def test_only_a_direct_200_from_the_endpoint_counts(self):
+        self.assertIs(self.answers(self.serve(200)), True)
+        for status in (302, 500):
+            with self.subTest(status=status):
+                self.assertIs(self.answers(self.serve(status)), False)
+        self.assertIs(self.answers(self.closed_port()), False)
+
+    def test_a_proxy_never_answers_for_the_endpoint(self):
+        self.assertIs(self.answers(self.closed_port(), proxy=self.serve(200)), False)
 
 
 class RemoteTests(unittest.TestCase):
@@ -200,6 +263,13 @@ class RemoteTests(unittest.TestCase):
         self.assertEqual(remote.path_check(str(readable)), "fail")
         self.assertEqual(remote.path_check(str(self.root)), "fail")
         self.assertEqual(remote.path_check(str(locked)), "pass")
+        # A search-only directory hides its listing, not a child opened by its full name.
+        searchable = self.root / "searchable"
+        searchable.mkdir()
+        (searchable / "token").write_text("x")
+        searchable.chmod(0o111)
+        self.addCleanup(searchable.chmod, 0o700)
+        self.assertEqual(remote.path_check(str(searchable)), "inconclusive")
         self.assertEqual(remote.path_check(str(self.root / "missing")), "pass")
         with mock.patch.object(remote.os, "open", side_effect=OSError(5, "I/O error")):
             self.assertEqual(remote.path_check(str(readable)), "inconclusive")

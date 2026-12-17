@@ -66,11 +66,21 @@ def path_check(path):
     try:
         os.close(os.open(path, os.O_RDONLY | os.O_NONBLOCK))
     except OSError as exc:
+        if exc.errno in (errno.EACCES, errno.EPERM) and searchable(path):
+            return "inconclusive"  # a file inside may still open by its full name
         if exc.errno in BLOCKED:
             return "pass"
         # A socket cannot be opened, but this error shows that it exists and can be reached.
         return "fail" if exc.errno == errno.ENXIO else "inconclusive"
     return "fail"
+
+
+def searchable(path):
+    """A directory this user may enter: its listing is hidden, its entries are not."""
+    try:
+        return os.path.isdir(path) and os.access(path, os.X_OK)
+    except OSError:
+        return False
 
 
 def endpoint_check(host, port):
