@@ -26,11 +26,10 @@ lives in Linear and the manager database.
 - corp-integrated-dashboard is still on phase A protection although `d3hl-codex` has
   merged there (PR #12, 2026-11-26); phase B is the owner's call.
 
-## Rollback deadline
+## RH1
 
-- RH1 rollback window ends **2026-12-20**: `sudo systemctl enable --now d3-worker-orca`
-  on RH1 and `systemctl --user enable --now rh1-d3-tunnel` on RH3, then the
-  [cutover plan](../plans/cutover-alma-worker.md). After it, plan step 5 only on the owner's word.
+- `rh1-d3` was retired on 2026-12-16 ([worker host](worker-host.md#previous-host-rh1-d3));
+  there is no rollback. Owner: revoke the worker's OpenRouter key and close D3S-153.
 
 ## Next action
 
