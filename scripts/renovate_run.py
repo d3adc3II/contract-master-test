@@ -30,17 +30,38 @@ WARN, ERROR = 40, 50
 UNREADABLE = (ProviderError, KeyError, TypeError, ValueError, AttributeError)
 
 
-def mint(app, installation, live, http, key_reader, signer):
-    """An installation token for the listed repositories only: no code or pull request writes, ever."""
+def mint(app, installation_id, repos, live, pull_requests, http, key_reader, signer):
+    """An installation token for `repos` only. Only a live pull-request run may write code or pull requests."""
     assertion = github_app.jwt(app["app_id"], key_reader(app["key_reference"]), signer=signer)
-    body = {"repositories": installation["repositories"],
-            "permissions": {"contents": "read", "pull_requests": "read", "vulnerability_alerts": "read",
+    code = "write" if live and pull_requests else "read"
+    body = {"repositories": repos,
+            "permissions": {"contents": code, "pull_requests": code, "vulnerability_alerts": "read",
                             "metadata": "read", "issues": "write" if live else "read"}}
-    path = "/app/installations/" + str(installation["installation_id"]) + "/access_tokens"
+    path = "/app/installations/" + str(installation_id) + "/access_tokens"
     token = http("POST", path, body, "Bearer " + assertion).get("token")
     if not token:
         raise ProviderError("GitHub did not return an installation token")
     return token
+
+
+def lanes(installation):
+    """(label, repository names, pull_requests) per run: dashboard-only first, then pull requests."""
+    names, wanted = installation["repositories"], installation.get("pull_requests", [])
+    stray = [installation["owner"] + "/" + name for name in wanted if name not in names]
+    if stray:
+        raise ValueError("pull_requests outside its repositories: " + ", ".join(stray))
+    owner = installation["owner"]
+    found = [(owner, [name for name in names if name not in wanted], False), (owner + "-pr", list(wanted), True)]
+    return [lane for lane in found if lane[1]]
+
+
+def forced(config, pull_requests):
+    """The forced settings; a pull-request run lifts only the top-level dashboard approval and adds its own."""
+    if not pull_requests:
+        return config["force"]
+    force = {key: value for key, value in config["force"].items() if key != "dependencyDashboardApproval"}
+    force.update(config["pull_request_force"])
+    return force
 
 
 def text(output):
@@ -54,15 +75,15 @@ def save(path, output):
         handle.write(output)
 
 
-def execute(config, owner, repos, token, live, logs, run):
+def execute(config, label, repos, token, live, force, logs, run):
     """Run the container; return its log lines and the reasons the run itself failed."""
     settings = {"platform": "github", "repositories": repos, "onboarding": False, "requireConfig": "required",
-                "exitCodeForErrors": True, "force": config["force"]}
+                "exitCodeForErrors": True, "force": force}
     if not live:
         settings["dryRun"] = "full"
     env = dict(os.environ, RENOVATE_TOKEN=token, RENOVATE_CONFIG=json.dumps(settings), LOG_FORMAT="json",
-               LOG_LEVEL="info")
-    name = "renovate-" + owner
+               LOG_LEVEL=os.environ.get("RENOVATE_RUN_LOG_LEVEL") or "info")
+    name = "renovate-" + label
     # Variables are passed by name, so the token is in no argument list. Rootless podman cannot create a
     # systemd cgroup from an Orca session.
     argv = ["podman", "run", "--rm", "--name", name, "--cgroups=disabled", "--cap-drop=all",
@@ -83,7 +104,7 @@ def execute(config, owner, repos, token, live, logs, run):
             errors.append("container " + name + " may still be running: podman rm failed")
     # Both the saved log and the report are built from this output, so the token is removed before either.
     output, stderr = output.replace(token, "***"), stderr.replace(token, "***")
-    save(logs / (owner + ".log"), output + stderr)
+    save(logs / (label + ".log"), output + stderr)
     return records(output), errors
 
 
@@ -132,26 +153,42 @@ def run_all(config, live, logs, http=github_app.http, run=subprocess.run, key_re
     report = {"ok": False, "live": live, "version": config["version"], "repositories": {}, "errors": []}
     for installation in config["installations"]:
         owner = installation["owner"]
-        repos = [owner + "/" + name for name in installation["repositories"]]
-        token, lines, errors = None, [], []
         try:
-            token = mint(config["app"], installation, live, http, key_reader, signer)
-            lines, errors = execute(config, owner, repos, token, live, logs, run)
+            runs = lanes(installation)
+        except ValueError as exc:
+            # Refused before any token: every repository of this organization reports that it did not finish.
+            report["errors"].append(owner + ": " + str(exc))
+            runs = [(owner, installation["repositories"], None)]
+        for label, names, pull_requests in runs:
+            run_lane(config, live, logs, report, installation, label, names, pull_requests, http, run, key_reader,
+                     signer)
+    report["ok"] = not report["errors"] and not any(row["problems"] for row in report["repositories"].values())
+    return report
+
+
+def run_lane(config, live, logs, report, installation, label, names, pull_requests, http, run, key_reader, signer):
+    """One container run; `pull_requests` None means the organization was refused and nothing runs."""
+    owner = installation["owner"]
+    repos = [owner + "/" + name for name in names]
+    token, lines, errors = None, [], []
+    if pull_requests is not None:
+        try:
+            token = mint(config["app"], installation["installation_id"], names, live, pull_requests, http,
+                         key_reader, signer)
+            lines, errors = execute(config, label, repos, token, live, forced(config, pull_requests), logs, run)
         except (ProviderError, OSError, subprocess.SubprocessError) as exc:
             errors.append(str(exc))
         errors += messages([line for line in lines if line.get("repository") not in repos],
                            lambda level: level >= ERROR)
-        report["errors"] += [owner + ": " + error for error in errors]
-        for repo in repos:
-            def read_issues(path="/repos/" + repo + "/issues?state=open&per_page=100&creator="
-                            + config["app"]["slug"] + "%5Bbot%5D"):
-                if not token:
-                    raise ProviderError("no installation token")
-                return http("GET", path, None, "token " + token)
-            own = [line for line in lines if line.get("repository") == repo]
-            report["repositories"][repo] = judge(own, read_issues, live)
-    report["ok"] = not report["errors"] and not any(row["problems"] for row in report["repositories"].values())
-    return report
+        report["errors"] += [label + ": " + error for error in errors]
+    for repo in repos:
+        def read_issues(path="/repos/" + repo + "/issues?state=open&per_page=100&creator="
+                        + config["app"]["slug"] + "%5Bbot%5D"):
+            if not token:
+                raise ProviderError("no installation token")
+            return http("GET", path, None, "token " + token)
+        own = [line for line in lines if line.get("repository") == repo]
+        report["repositories"][repo] = judge(own, read_issues, live)
 
 
 def main(argv=None, runner=run_all):
