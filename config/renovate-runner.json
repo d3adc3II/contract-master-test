@@ -10,7 +10,8 @@
     {
       "owner": "d3hl",
       "installation_id": 194090037,
-      "repositories": ["pve-orchenv", "subscription-tracker"]
+      "repositories": ["pve-orchenv", "subscription-tracker"],
+      "pull_requests": ["subscription-tracker"]
     },
     {
       "owner": "d3-corp",
@@ -34,5 +35,25 @@
       "vulnerabilityFixStrategy": "lowest",
       "prConcurrentLimit": 0
     }
+  },
+  "pull_request_force": {
+    "platformCommit": "enabled",
+    "enabledManagers": ["npm"],
+    "packageRules": [
+      {
+        "matchUpdateTypes": ["major", "pin", "digest", "pinDigest", "lockFileMaintenance", "lockfileUpdate",
+                             "rollback", "bump", "replacement"],
+        "dependencyDashboardApproval": true
+      },
+      {
+        "matchUpdateTypes": ["major"],
+        "minimumReleaseAge": "30 days"
+      },
+      {
+        "matchUpdateTypes": ["minor", "patch"],
+        "groupName": "weekly minor and patch updates",
+        "dependencyDashboardApproval": false
+      }
+    ]
   }
 }

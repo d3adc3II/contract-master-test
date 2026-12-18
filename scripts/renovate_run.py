@@ -1,13 +1,16 @@
 #!/usr/bin/env python3
-"""Run the pinned self-hosted Renovate once per organization and check the result (D3S-190).
+"""Run the pinned self-hosted Renovate per organization and check the result (D3S-190, D3S-191).
 
 Design: docs/plans/renovate-runner.md. Settings: config/renovate-runner.json.
 
-    renovate_run.py          dry run: Renovate writes nothing, and its token could not
-    renovate_run.py --live   create or update each repository's Dependency Dashboard issue
+    renovate_run.py          dry run: Renovate writes nothing, and every token is read-only
+    renovate_run.py --live   create or update each repository's Dependency Dashboard issue, and open
+                             pull requests in the repositories listed in `pull_requests`
 
-The token never allows pushing code or opening a pull request. Prints a JSON report; exit 0 only if every
-repository is fine.
+Dashboard-only repositories and `pull_requests` repositories run in separate containers with separate
+tokens. Only a live `pull_requests` run's token may push code or open a pull request, and only in those
+repositories. RENOVATE_RUN_LOG_LEVEL=debug raises Renovate's log level for a proof run. Prints a JSON
+report; exit 0 only if every repository is fine.
 """
 import argparse
 import json

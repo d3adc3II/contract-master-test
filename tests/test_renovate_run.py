@@ -29,6 +29,11 @@ CONFIG = {
 }
 
 
+# Renovate 45.39.2 update types other than minor and patch (lib/config/types.ts UpdateType).
+HELD_UPDATE_TYPES = {"major", "pin", "digest", "pinDigest", "lockFileMaintenance", "lockfileUpdate", "rollback",
+                     "bump", "replacement"}
+
+
 def line(repo, msg="Repository finished", level=30, **extra):
     return json.dumps({"repository": repo, "msg": msg, "level": level, **extra})
 
@@ -370,6 +375,30 @@ class RenovateRunnerConfigTests(unittest.TestCase):
 
     def test_image_is_pinned_by_digest(self):
         self.assertRegex(self.config["image"], r"@sha256:[0-9a-f]{64}$")
+
+    def test_pull_request_repositories_have_an_enabled_dependency_review(self):
+        opened = set()
+        for entry in self.config["installations"]:
+            for name in entry.get("pull_requests", []):
+                self.assertIn(name, entry["repositories"])
+                repo = entry["owner"] + "/" + name
+                self.assertIs(self.registry[repo]["dependency_review"]["enabled"], True, repo)
+                opened.add(repo)
+        self.assertEqual(opened, {"d3hl/subscription-tracker"})
+
+    def test_pull_request_force_keeps_everything_but_patch_and_minor_behind_approval(self):
+        force = self.config["pull_request_force"]
+        self.assertEqual(force["platformCommit"], "enabled")
+        self.assertEqual(force["enabledManagers"], ["npm"])
+        self.assertNotIn("dependencyDashboardApproval", force)
+        self.assertNotIn("automerge", force)
+        rules = force["packageRules"]
+        self.assertEqual(set(rules[0]["matchUpdateTypes"]), HELD_UPDATE_TYPES)
+        self.assertIs(rules[0]["dependencyDashboardApproval"], True)
+        self.assertIn({"matchUpdateTypes": ["major"], "minimumReleaseAge": "30 days"}, rules)
+        self.assertEqual(rules[-1], {"matchUpdateTypes": ["minor", "patch"],
+                                     "groupName": "weekly minor and patch updates",
+                                     "dependencyDashboardApproval": False})
 
     def test_forced_settings_hold_for_security_updates_too(self):
         for settings in (self.config["force"], self.config["force"]["vulnerabilityAlerts"]):

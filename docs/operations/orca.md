@@ -228,8 +228,21 @@ from its own systemd unit, never from an Orca worker:
 `python3 scripts/renovate_run.py --live` runs the pinned self-hosted Renovate once for `d3hl`
 and once for `d3-corp` ([plan](../plans/renovate-runner.md), D3S-190) as the GitHub App
 `d3hl-renovate`. It creates or updates a Dependency Dashboard issue in each product
-repository. Its token cannot push code or open a pull request, so ticking a box on a
-dashboard does nothing yet. Without `--live` it is a dry run that writes nothing.
+repository. For a dashboard-only repository its token cannot push code or open a pull request,
+so ticking a box on that dashboard does nothing. Without `--live` it is a dry run that writes
+nothing, and every token is read-only.
+
+Repositories listed in an installation's `pull_requests` (only `subscription-tracker`, D3S-191,
+[design](../plans/renovate-runner.md#pull-requests-for-registered-repositories-d3s-191)) run in a
+second container, `renovate-<owner>-pr`, with its own log `<owner>-pr.log`. With `--live`, only
+that run's token may write code and pull requests, and only in those repositories. Its forced
+settings are the common `force` without the top-level dashboard approval, plus
+`pull_request_force`: GitHub-signed commits (`platformCommit`), the npm manager only, and
+package rules that open the weekly patch/minor group and keep majors, lockfile maintenance and
+every other update type behind dashboard approval. Those rules replace the repository's own
+`packageRules`. There, an open App pull request is fine only on a `renovate/` branch; in every
+other repository it is a problem. To prove the forced rules before a `--live` change, dry run
+with `RENOVATE_RUN_LOG_LEVEL=debug`.
 
 The JSON report names every problem and the exit code is 0 only when every repository is
 fine; a repository without `renovate.json` is skipped (`disabled-no-config`). Logs are in
@@ -249,9 +262,10 @@ that whole organization (422) and the report says so.
 
 Repositories with an enabled `dependency_review` block (only `subscription-tracker` so far)
 merge Renovate's PRs through the `review-*` steps
-([workflow](../policies/workflow.md#dependency-prs), D3S-191). Nothing opens such a PR yet:
-the runner's token stays read-only and its forced settings keep every update behind dashboard
-approval. Opening them is a separate, owner-approved rollout step, after the dashboards exist.
+([workflow](../policies/workflow.md#dependency-prs), D3S-191). Only the runner's
+`pull_requests` repositories get such PRs, and only the weekly patch/minor group. The owner
+approves the first `--live` run, and its first PR must be recorded eligible by `review-scan`.
+After two weeks of merges, the next repository is a new owner decision.
 
 ## Durable authority
 

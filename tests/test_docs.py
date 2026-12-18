@@ -53,6 +53,9 @@ class RenovateRunnerDocsTests(unittest.TestCase):
         text = flat(read("docs/operations/orca.md"))
         self.assertIn("scripts/renovate_run.py --live", text)
         self.assertIn("cannot push code or open a pull request", text)
+        self.assertIn("`pull_requests`", text)
+        self.assertIn("`renovate/` branch", text)
+        self.assertIn("RENOVATE_RUN_LOG_LEVEL=debug", text)
 
 
 class VerifierDocsTests(unittest.TestCase):
