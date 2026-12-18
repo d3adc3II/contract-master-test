@@ -36,12 +36,15 @@ UNREADABLE = (ProviderError, KeyError, TypeError, ValueError, AttributeError)
 
 
 def mint(app, installation_id, repos, live, pull_requests, http, key_reader, signer):
-    """An installation token for `repos` only. Only a live pull-request run may write code or pull requests."""
+    """An installation token for `repos` only. Only a live pull-request run may write code, pull requests or
+    commit statuses; Renovate sets a status on each branch it creates, and a refused one aborts the repository."""
     assertion = github_app.jwt(app["app_id"], key_reader(app["key_reference"]), signer=signer)
     code = "write" if live and pull_requests else "read"
-    body = {"repositories": repos,
-            "permissions": {"contents": code, "pull_requests": code, "vulnerability_alerts": "read",
-                            "metadata": "read", "issues": "write" if live else "read"}}
+    permissions = {"contents": code, "pull_requests": code, "vulnerability_alerts": "read",
+                   "metadata": "read", "issues": "write" if live else "read"}
+    if pull_requests:
+        permissions["statuses"] = code
+    body = {"repositories": repos, "permissions": permissions}
     path = "/app/installations/" + str(installation_id) + "/access_tokens"
     token = http("POST", path, body, "Bearer " + assertion).get("token")
     if not token:

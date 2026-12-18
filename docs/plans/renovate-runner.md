@@ -151,6 +151,12 @@ after the top-level settings; the dry run below must show the result before `--l
    approval, and only the npm manager. If not, stop and redesign.
 5. The owner approves the first `--live --pull-requests` run and then changes the automation's command;
    the first pull request must pass `review-scan`.
+6. The first `--live --pull-requests` run (2026-12-19) created the branch but no pull request:
+   Renovate's status on the new branch was refused, because neither the App nor the token had
+   commit statuses, and Renovate reports a refused status as `repository-changed`. The pull-request
+   token now asks for `statuses` (write live, read in a dry run); dashboard tokens never do. The
+   owner adds "Commit statuses: read and write" to `d3hl-renovate` on both installations, and the
+   leftover branch was deleted so the next run starts clean.
 
 ### Acceptance
 
