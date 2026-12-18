@@ -25,6 +25,7 @@ CONFIG = ROOT / "config/renovate-runner.json"
 LOGS = Path("~/.local/state/contract-master/renovate").expanduser()
 TIMEOUT_SECONDS = 1800  # per organization; an installation token lives for one hour
 DASHBOARD = "Dependency Dashboard"
+BRANCH = "renovate/"
 NO_CONFIG = "disabled-no-config"
 WARN, ERROR = 40, 50
 UNREADABLE = (ProviderError, KeyError, TypeError, ValueError, AttributeError)
@@ -125,8 +126,11 @@ def messages(lines, test):
                               for line in lines if test(line.get("level") or 0)))
 
 
-def judge(lines, read_issues, live):
-    """One repository's row: what Renovate logged for it and what GitHub shows afterwards."""
+def judge(lines, read_issues, read_pulls, live, pull_requests):
+    """One repository's row: what Renovate logged for it and what GitHub shows afterwards.
+
+    Where pull requests may open, the App's open pull requests are judged by branch (`read_pulls`);
+    anywhere else every open App pull request is a problem."""
     result = next((line.get("result") for line in lines if line.get("msg") == "Repository finished"), None)
     row = {"result": result, "dashboard": None, "problems": messages(lines, lambda level: level >= ERROR),
            "warnings": messages(lines, lambda level: WARN <= level < ERROR)}
@@ -136,13 +140,21 @@ def judge(lines, read_issues, live):
         row["problems"].append("Renovate ended with: " + str(result))
     try:
         issues = read_issues()
-        row["problems"] += ["unexpected open pull request: " + issue["html_url"] for issue in issues
-                            if "pull_request" in issue]
+        if not pull_requests:
+            row["problems"] += ["unexpected open pull request: " + issue["html_url"] for issue in issues
+                                if "pull_request" in issue]
         row["dashboard"] = next((issue["html_url"] for issue in issues if issue["title"] == DASHBOARD
                                  and "pull_request" not in issue), None)
     except UNREADABLE as exc:
         row["problems"].append("could not read its issues on GitHub: " + (str(exc) or type(exc).__name__))
         return row
+    if pull_requests:
+        try:
+            row["problems"] += ["open pull request not on a renovate/ branch: " + pull["html_url"]
+                                for pull in read_pulls() if not pull["head"]["ref"].startswith(BRANCH)]
+        except UNREADABLE as exc:
+            row["problems"].append("could not read its pull requests on GitHub: " + (str(exc) or type(exc).__name__))
+            return row
     if live and result == "done" and not row["dashboard"]:
         row["problems"].append("no open " + DASHBOARD + " issue")
     return row
@@ -170,7 +182,7 @@ def run_lane(config, live, logs, report, installation, label, names, pull_reques
     """One container run; `pull_requests` None means the organization was refused and nothing runs."""
     owner = installation["owner"]
     repos = [owner + "/" + name for name in names]
-    token, lines, errors = None, [], []
+    token, lines, errors, bot = None, [], [], config["app"]["slug"]
     if pull_requests is not None:
         try:
             token = mint(config["app"], installation["installation_id"], names, live, pull_requests, http,
@@ -182,13 +194,19 @@ def run_lane(config, live, logs, report, installation, label, names, pull_reques
                            lambda level: level >= ERROR)
         report["errors"] += [label + ": " + error for error in errors]
     for repo in repos:
-        def read_issues(path="/repos/" + repo + "/issues?state=open&per_page=100&creator="
-                        + config["app"]["slug"] + "%5Bbot%5D"):
+        def read(path):
             if not token:
                 raise ProviderError("no installation token")
             return http("GET", path, None, "token " + token)
+
+        def read_issues(repo=repo):
+            return read("/repos/" + repo + "/issues?state=open&per_page=100&creator=" + bot + "%5Bbot%5D")
+
+        def read_pulls(repo=repo):
+            return [pull for pull in read("/repos/" + repo + "/pulls?state=open&per_page=100")
+                    if pull["user"]["login"] == bot + "[bot]"]
         own = [line for line in lines if line.get("repository") == repo]
-        report["repositories"][repo] = judge(own, read_issues, live)
+        report["repositories"][repo] = judge(own, read_issues, read_pulls, live, bool(pull_requests))
 
 
 def main(argv=None, runner=run_all):

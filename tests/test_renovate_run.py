@@ -44,6 +44,7 @@ class World:
         self.logs = {"one": finished("one/a"), "one-pr": finished("one/b"), "two": finished("two/c")}
         self.codes, self.raises, self.refuse, self.cleanup = {}, {}, None, 0
         self.issues = {repo: [self.dashboard(repo)] for repo in ("one/a", "one/b", "two/c")}
+        self.pulls = {repo: [] for repo in self.issues}
         self.requests, self.runs = [], []
 
     @staticmethod
@@ -56,7 +57,23 @@ class World:
             if path == "/app/installations/" + str(self.refuse) + "/access_tokens":
                 raise ProviderError("GitHub write failed (404): Not Found")
             return {"token": TOKEN}
-        return self.issues[path.split("/repos/")[1].split("/issues")[0]]
+        repo, kind = path.split("/repos/")[1].split("?")[0].rsplit("/", 1)
+        answer = (self.issues if kind == "issues" else self.pulls)[repo]
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    @staticmethod
+    def pull(repo, number, ref, login="bot[bot]"):
+        return {"html_url": "https://github.com/" + repo + "/pull/" + str(number), "number": number,
+                "head": {"ref": ref}, "user": {"login": login}}
+
+    def open_pull(self, repo, number, ref, login="bot[bot]"):
+        """An open pull request: GitHub lists it under /pulls and, as an issue, under /issues."""
+        self.pulls[repo].append(self.pull(repo, number, ref, login))
+        if login == "bot[bot]":
+            self.issues[repo].append({"title": "Update x", "html_url": "https://github.com/" + repo + "/pull/"
+                                      + str(number), "number": number, "pull_request": {}})
 
     def podman(self, argv, **options):
         self.runs.append((argv, options))
@@ -237,6 +254,40 @@ class RenovateRunTests(unittest.TestCase):
                 report = self.run_all(live)
                 self.assertFalse(report["ok"])
                 self.assertIn("https://github.com/two/c/pull/9", self.problems(report, "two/c"))
+
+    def test_renovate_branch_pull_request_is_fine_in_a_pull_request_repository(self):
+        self.world.open_pull("one/b", 5, "renovate/weekly-minor-and-patch-updates")
+        report = self.run_all()
+        self.assertTrue(report["ok"], report)
+        self.assertEqual(report["repositories"]["one/b"]["problems"], [])
+
+    def test_other_branch_pull_request_fails_in_a_pull_request_repository(self):
+        self.world.open_pull("one/b", 5, "fix/x")
+        report = self.run_all()
+        self.assertFalse(report["ok"])
+        self.assertIn("https://github.com/one/b/pull/5", self.problems(report, "one/b"))
+
+    def test_someone_elses_pull_request_is_not_judged(self):
+        self.world.open_pull("one/b", 6, "fix/x", login="person")
+        self.assertTrue(self.run_all()["ok"])
+
+    def test_pull_request_in_a_dashboard_repository_of_the_same_organization_still_fails(self):
+        self.world.open_pull("one/a", 7, "renovate/weekly-minor-and-patch-updates")
+        report = self.run_all()
+        self.assertFalse(report["ok"])
+        self.assertIn("https://github.com/one/a/pull/7", self.problems(report, "one/a"))
+
+    def test_unreadable_pull_requests_fail_that_repository(self):
+        self.world.pulls["one/b"] = ProviderError("GitHub read failed (502)")
+        report = self.run_all()
+        self.assertFalse(report["ok"])
+        self.assertIn("could not read its pull requests", self.problems(report, "one/b"))
+        self.assertEqual(report["repositories"]["one/a"]["problems"], [])
+
+    def test_pull_requests_are_read_only_where_they_may_open(self):
+        self.run_all()
+        read = [path for method, path, _, _ in self.world.requests if method == "GET" and "/pulls" in path]
+        self.assertEqual(read, ["/repos/one/b/pulls?state=open&per_page=100"])
 
     def test_logged_error_fails_and_warning_is_only_reported(self):
         self.world.logs["one"] += "\n" + line("one/a", "lookup broke", 50)
