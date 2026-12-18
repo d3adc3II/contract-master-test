@@ -239,8 +239,8 @@ look at the forced `vulnerabilityAlerts`, which replaces Renovate's defaults.
 
 One Orca automation, `649f8b2f-c95e-4941-9720-092b2b8ebf95` (Mondays 10:00 Asia/Singapore),
 starts it with an agent that runs that one command and reports the result. Renovate has no
-scheduler of its own. It was created disabled on 2026-12-17; enable it only after the owner
-has approved a first `--live` run and that run passed.
+scheduler of its own. It was created disabled on 2026-12-17 and enabled on 2026-12-18, after
+the owner-approved first `--live` run that morning passed for every repository.
 
 If one listed repository is missing from the App's installation, GitHub refuses the token for
 that whole organization (422) and the report says so.
