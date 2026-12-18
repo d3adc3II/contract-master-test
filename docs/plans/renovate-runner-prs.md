@@ -129,8 +129,11 @@ when `pull_requests` is set, a second run with its own token, container, log and
 
 - [ ] Push the branch and open the PR (`Related to D3S-191`); Antigravity review and the Codex App
   merge, or the owner merges.
-- [ ] After merge, dry run with `RENOVATE_RUN_LOG_LEVEL=debug`: the
+- [ ] Review fixes (owner, 2026-12-19): `--pull-requests` switch, approval rules as ordinary
+  `pull_request_rules` instead of forced, `/pulls` read in full. See the design.
+- [ ] After merge, dry run with `RENOVATE_RUN_LOG_LEVEL=debug python3 scripts/renovate_run.py --pull-requests`: the
   subscription-tracker log shows the patch/minor branch without "pending approval", majors and lockfile
   maintenance pending, only the npm manager, and result `done`. Anything else: stop, back to design.
-- [ ] The owner approves the first `--live` run. Its first PR must be recorded eligible by `review-scan`.
+- [ ] The owner approves the first `--live --pull-requests` run, then changes the automation's command to
+  it. Its first PR must be recorded eligible by `review-scan`.
 - [ ] Two-week watch, then the next repository (a new owner decision).

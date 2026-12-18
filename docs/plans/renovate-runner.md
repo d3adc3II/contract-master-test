@@ -90,7 +90,8 @@ two-week watch before the next repository.
 
 | Option | Trade-off | Verdict |
 |---|---|---|
-| Runner forces the rules per repository (`force.packageRules`) | the repository's own `packageRules` are ignored there; needs a dry-run proof | **chosen (owner, 2026-12-18)** |
+| Runner forces the rules per repository (`force.packageRules`) | the repository's own `packageRules` are ignored there; needs a dry-run proof | chosen 2026-12-18, **dropped 2026-12-19**: it also drops Renovate's vulnerability-alert rules (below) |
+| Runner passes the rules as ordinary settings (`packageRules`, not forced) | security rules survive; a `renovate.json` rule could lift approval for majors, and any PR it opens still needs `dependency_review` | **chosen (owner, 2026-12-19, PR #186 review)** |
 | `renovate.json` lifts approval for patch/minor | simpler; a task or a person could open majors by editing it | rejected |
 
 ### What Renovate 45.39.2 does with `force` (source, `lib/config/utils.ts`)
@@ -98,7 +99,15 @@ two-week watch before the next repository.
 `mergeChildConfig` ends with `{ ...config, ...config.force }`, after every merge, including after each
 package rule. So a top-level forced `dependencyDashboardApproval: true` can never be lifted for one
 update type, and a forced `packageRules` replaces the repository's `packageRules` instead of being
-added to them. The design relies on both; the dry run below must show them before `--live`.
+added to them.
+
+It also replaces the rules Renovate adds for vulnerability alerts: `detectVulnerabilityAlerts()`
+(`lib/workers/repository/init/vulnerability.ts:162-173`) appends one rule per alert, with
+`isVulnerabilityAlert` and the fixed version, to `config.packageRules`; the next merge restores the
+forced array. A vulnerable direct dependency would become an ordinary update and a vulnerable
+transitive one would lose its fix (Codex review of PR #186). So the runner forces no `packageRules`.
+Ordinary `packageRules` from the runner come before the repository's own and are applied per update,
+after the top-level settings; the dry run below must show the result before `--live`.
 
 ### Design
 
@@ -109,20 +118,26 @@ added to them. The design relies on both; the dry run below must show them befor
 - **Token for `pull_requests` repositories, `--live` only:** Contents and Pull requests write, Issues
   write, Dependabot alerts and Metadata read, for those repositories only. A dry run keeps today's
   read-only token.
-- **Forced settings for them:** the common `force` without its top-level `dependencyDashboardApproval`,
-  plus `platformCommit: "enabled"` (GitHub creates and signs the commits, which `review-scan` requires),
-  `enabledManagers: ["npm"]`, and `packageRules`:
+- **Forced settings for them** (`pull_request_force`): the common `force` without its top-level
+  `dependencyDashboardApproval`, plus `platformCommit: "enabled"` (GitHub creates and signs the commits,
+  which `review-scan` requires) and `enabledManagers: ["npm"]`. `automerge: false` and the full
+  `vulnerabilityAlerts` object stay forced.
+- **Ordinary rules for them** (`pull_request_rules`, passed as `packageRules`):
   1. every update type except `minor` and `patch`: `dependencyDashboardApproval: true`
      (majors keep `minimumReleaseAge: "30 days"`);
   2. `minor` and `patch`: `groupName: "weekly minor and patch updates"`,
      `dependencyDashboardApproval: false`.
-  `automerge: false` and the full `vulnerabilityAlerts` object stay forced.
+- **Explicit switch (owner, 2026-12-19, PR #186 review):** the pull-request run exists only with
+  `--pull-requests`. Without it every repository runs dashboard-only, as in D3S-190, so the weekly
+  automation's unchanged `--live` command cannot open a pull request when this merges. The owner turns it
+  on by changing the automation's command to `--live --pull-requests` after the dry run.
+- **Pull requests read in full:** `/pulls` is read page by page before filtering by the App; more than
+  1000 open pull requests fails that repository.
 - **Result:** in a `pull_requests` repository an open App pull request is fine only on a `renovate/`
   branch; anywhere else it is still a problem. Pull requests are read from `/pulls`, which gives the
   branch.
-- **subscription-tracker's `renovate.json`** needs no change: its `packageRules` are replaced and its
-  top-level approval is overridden per rule. Its text will no longer describe what runs; a later task
-  may align it.
+- **subscription-tracker's `renovate.json`** needs no change: its `packageRules` come after the runner's
+  and set no approval, and its top-level approval is overridden per update by the runner's rules.
 
 ### Steps
 
@@ -131,9 +146,11 @@ added to them. The design relies on both; the dry run below must show them befor
    repository in `pull_requests` but not in `repositories` is refused.
 2. `config/renovate-runner.json` and `scripts/renovate_run.py`; docs in orca.md "Renovate runner".
 3. Full suite, pull request, Antigravity review, merge.
-4. Dry run with `LOG_LEVEL=debug`: the log must show the patch/minor branch as not needing approval,
-   majors and lockfile maintenance as pending approval, and only the npm manager. If not, stop and redesign.
-5. The owner approves the first `--live` run; the first pull request must pass `review-scan`.
+4. Dry run with `RENOVATE_RUN_LOG_LEVEL=debug python3 scripts/renovate_run.py --pull-requests`: the log
+   must show the patch/minor branch as not needing approval, majors and lockfile maintenance as pending
+   approval, and only the npm manager. If not, stop and redesign.
+5. The owner approves the first `--live --pull-requests` run and then changes the automation's command;
+   the first pull request must pass `review-scan`.
 
 ### Acceptance
 

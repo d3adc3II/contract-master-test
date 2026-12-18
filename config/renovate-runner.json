@@ -38,22 +38,22 @@
   },
   "pull_request_force": {
     "platformCommit": "enabled",
-    "enabledManagers": ["npm"],
-    "packageRules": [
-      {
-        "matchUpdateTypes": ["major", "pin", "digest", "pinDigest", "lockFileMaintenance", "lockfileUpdate",
-                             "rollback", "bump", "replacement"],
-        "dependencyDashboardApproval": true
-      },
-      {
-        "matchUpdateTypes": ["major"],
-        "minimumReleaseAge": "30 days"
-      },
-      {
-        "matchUpdateTypes": ["minor", "patch"],
-        "groupName": "weekly minor and patch updates",
-        "dependencyDashboardApproval": false
-      }
-    ]
-  }
+    "enabledManagers": ["npm"]
+  },
+  "pull_request_rules": [
+    {
+      "matchUpdateTypes": ["major", "pin", "digest", "pinDigest", "lockFileMaintenance", "lockfileUpdate",
+                           "rollback", "bump", "replacement"],
+      "dependencyDashboardApproval": true
+    },
+    {
+      "matchUpdateTypes": ["major"],
+      "minimumReleaseAge": "30 days"
+    },
+    {
+      "matchUpdateTypes": ["minor", "patch"],
+      "groupName": "weekly minor and patch updates",
+      "dependencyDashboardApproval": false
+    }
+  ]
 }

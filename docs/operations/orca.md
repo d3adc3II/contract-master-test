@@ -233,16 +233,18 @@ so ticking a box on that dashboard does nothing. Without `--live` it is a dry ru
 nothing, and every token is read-only.
 
 Repositories listed in an installation's `pull_requests` (only `subscription-tracker`, D3S-191,
-[design](../plans/renovate-runner.md#pull-requests-for-registered-repositories-d3s-191)) run in a
-second container, `renovate-<owner>-pr`, with its own log `<owner>-pr.log`. With `--live`, only
-that run's token may write code and pull requests, and only in those repositories. Its forced
-settings are the common `force` without the top-level dashboard approval, plus
-`pull_request_force`: GitHub-signed commits (`platformCommit`), the npm manager only, and
-package rules that open the weekly patch/minor group and keep majors, lockfile maintenance and
-every other update type behind dashboard approval. Those rules replace the repository's own
-`packageRules`. There, an open App pull request is fine only on a `renovate/` branch; in every
-other repository it is a problem. To prove the forced rules before a `--live` change, dry run
-with `RENOVATE_RUN_LOG_LEVEL=debug`.
+[design](../plans/renovate-runner.md#pull-requests-for-registered-repositories-d3s-191)) get pull
+requests only when the command adds `--pull-requests`; without it they stay dashboard-only. With
+the flag they run in a second container, `renovate-<owner>-pr`, with its own log
+`<owner>-pr.log`, and only `--live --pull-requests` gives that run a token that may write code and
+pull requests, in those repositories only. Its forced settings are the common `force` without the
+top-level dashboard approval, plus `pull_request_force`: GitHub-signed commits (`platformCommit`)
+and the npm manager only. Its `pull_request_rules` are ordinary settings, so Renovate's own
+vulnerability-alert rules survive: they open the weekly patch/minor group and keep majors,
+lockfile maintenance and every other update type behind dashboard approval. There, an open App
+pull request is fine only on a `renovate/` branch; in every other repository it is a problem. To
+prove the rules before turning them on, dry run with
+`RENOVATE_RUN_LOG_LEVEL=debug python3 scripts/renovate_run.py --pull-requests`.
 
 The JSON report names every problem and the exit code is 0 only when every repository is
 fine; a repository without `renovate.json` is skipped (`disabled-no-config`). Logs are in
@@ -263,8 +265,9 @@ that whole organization (422) and the report says so.
 Repositories with an enabled `dependency_review` block (only `subscription-tracker` so far)
 merge Renovate's PRs through the `review-*` steps
 ([workflow](../policies/workflow.md#dependency-prs), D3S-191). Only the runner's
-`pull_requests` repositories get such PRs, and only the weekly patch/minor group. The owner
-approves the first `--live` run, and its first PR must be recorded eligible by `review-scan`.
+`pull_requests` repositories get such PRs, and only the weekly patch/minor group. The automation
+runs plain `--live` until the owner approves the first `--live --pull-requests` run and changes
+its command; that first PR must be recorded eligible by `review-scan`.
 After two weeks of merges, the next repository is a new owner decision.
 
 ## Durable authority

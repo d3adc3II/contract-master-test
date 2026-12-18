@@ -3,13 +3,13 @@
 
 Design: docs/plans/renovate-runner.md. Settings: config/renovate-runner.json.
 
-    renovate_run.py          dry run: Renovate writes nothing, and every token is read-only
-    renovate_run.py --live   create or update each repository's Dependency Dashboard issue, and open
-                             pull requests in the repositories listed in `pull_requests`
+    renovate_run.py                          dry run: Renovate writes nothing, every token is read-only
+    renovate_run.py --live                   create or update each repository's Dependency Dashboard issue
+    renovate_run.py --live --pull-requests   also open pull requests in the `pull_requests` repositories
 
-Dashboard-only repositories and `pull_requests` repositories run in separate containers with separate
-tokens. Only a live `pull_requests` run's token may push code or open a pull request, and only in those
-repositories. RENOVATE_RUN_LOG_LEVEL=debug raises Renovate's log level for a proof run. Prints a JSON
+Without --pull-requests every repository is dashboard-only. With it, the `pull_requests` repositories run in
+a separate container with a separate token; only a live one may push code or open a pull request, and only
+in those repositories. RENOVATE_RUN_LOG_LEVEL=debug raises Renovate's log level for a proof run. Prints a JSON
 report; exit 0 only if every repository is fine.
 """
 import argparse
@@ -29,6 +29,7 @@ LOGS = Path("~/.local/state/contract-master/renovate").expanduser()
 TIMEOUT_SECONDS = 1800  # per organization; an installation token lives for one hour
 DASHBOARD = "Dependency Dashboard"
 BRANCH = "renovate/"
+MAX_PULL_PAGES = 10  # 1000 open pull requests; more fails that repository instead of judging part of them
 NO_CONFIG = "disabled-no-config"
 WARN, ERROR = 40, 50
 UNREADABLE = (ProviderError, KeyError, TypeError, ValueError, AttributeError)
@@ -48,19 +49,26 @@ def mint(app, installation_id, repos, live, pull_requests, http, key_reader, sig
     return token
 
 
-def lanes(installation):
-    """(label, repository names, pull_requests) per run: dashboard-only first, then pull requests."""
+def lanes(installation, enabled):
+    """(label, repository names, pull_requests) per run: dashboard-only first, then pull requests.
+
+    Without `enabled` (the --pull-requests flag) every repository runs dashboard-only, as before D3S-191."""
     names, wanted = installation["repositories"], installation.get("pull_requests", [])
     stray = [installation["owner"] + "/" + name for name in wanted if name not in names]
     if stray:
         raise ValueError("pull_requests outside its repositories: " + ", ".join(stray))
     owner = installation["owner"]
+    if not enabled:
+        return [(owner, list(names), False)]
     found = [(owner, [name for name in names if name not in wanted], False), (owner + "-pr", list(wanted), True)]
     return [lane for lane in found if lane[1]]
 
 
 def forced(config, pull_requests):
-    """The forced settings; a pull-request run lifts only the top-level dashboard approval and adds its own."""
+    """The forced settings; a pull-request run lifts only the top-level dashboard approval and adds its own.
+
+    Its approval rules are `pull_request_rules`, passed as ordinary settings: a forced `packageRules`
+    would replace the rules Renovate generates for vulnerability alerts (D3S-191, PR #186)."""
     if not pull_requests:
         return config["force"]
     force = {key: value for key, value in config["force"].items() if key != "dependencyDashboardApproval"}
@@ -79,10 +87,12 @@ def save(path, output):
         handle.write(output)
 
 
-def execute(config, label, repos, token, live, force, logs, run):
+def execute(config, label, repos, token, live, force, rules, logs, run):
     """Run the container; return its log lines and the reasons the run itself failed."""
     settings = {"platform": "github", "repositories": repos, "onboarding": False, "requireConfig": "required",
                 "exitCodeForErrors": True, "force": force}
+    if rules:
+        settings["packageRules"] = rules
     if not live:
         settings["dryRun"] = "full"
     env = dict(os.environ, RENOVATE_TOKEN=token, RENOVATE_CONFIG=json.dumps(settings), LOG_FORMAT="json",
@@ -163,20 +173,19 @@ def judge(lines, read_issues, read_pulls, live, pull_requests):
     return row
 
 
-def run_all(config, live, logs, http=github_app.http, run=subprocess.run, key_reader=github_app.read_key,
-            signer=github_app.sign):
+def run_all(config, live, logs, pull_requests=False, http=github_app.http, run=subprocess.run,
+            key_reader=github_app.read_key, signer=github_app.sign):
     report = {"ok": False, "live": live, "version": config["version"], "repositories": {}, "errors": []}
     for installation in config["installations"]:
         owner = installation["owner"]
         try:
-            runs = lanes(installation)
+            runs = lanes(installation, pull_requests)
         except ValueError as exc:
             # Refused before any token: every repository of this organization reports that it did not finish.
             report["errors"].append(owner + ": " + str(exc))
             runs = [(owner, installation["repositories"], None)]
-        for label, names, pull_requests in runs:
-            run_lane(config, live, logs, report, installation, label, names, pull_requests, http, run, key_reader,
-                     signer)
+        for label, names, opens in runs:
+            run_lane(config, live, logs, report, installation, label, names, opens, http, run, key_reader, signer)
     report["ok"] = not report["errors"] and not any(row["problems"] for row in report["repositories"].values())
     return report
 
@@ -190,7 +199,9 @@ def run_lane(config, live, logs, report, installation, label, names, pull_reques
         try:
             token = mint(config["app"], installation["installation_id"], names, live, pull_requests, http,
                          key_reader, signer)
-            lines, errors = execute(config, label, repos, token, live, forced(config, pull_requests), logs, run)
+            rules = config["pull_request_rules"] if pull_requests else None
+            lines, errors = execute(config, label, repos, token, live, forced(config, pull_requests), rules, logs,
+                                    run)
         except (ProviderError, OSError, subprocess.SubprocessError) as exc:
             errors.append(str(exc))
         errors += messages([line for line in lines if line.get("repository") not in repos],
@@ -206,8 +217,13 @@ def run_lane(config, live, logs, report, installation, label, names, pull_reques
             return read("/repos/" + repo + "/issues?state=open&per_page=100&creator=" + bot + "%5Bbot%5D")
 
         def read_pulls(repo=repo):
-            return [pull for pull in read("/repos/" + repo + "/pulls?state=open&per_page=100")
-                    if pull["user"]["login"] == bot + "[bot]"]
+            pulls = []
+            for page in range(1, MAX_PULL_PAGES + 1):
+                batch = read("/repos/" + repo + "/pulls?state=open&per_page=100&page=" + str(page))
+                pulls += batch
+                if len(batch) < 100:
+                    return [pull for pull in pulls if pull["user"]["login"] == bot + "[bot]"]
+            raise ProviderError("more than " + str(MAX_PULL_PAGES * 100) + " open pull requests")
         own = [line for line in lines if line.get("repository") == repo]
         report["repositories"][repo] = judge(own, read_issues, read_pulls, live, bool(pull_requests))
 
@@ -215,8 +231,10 @@ def run_lane(config, live, logs, report, installation, label, names, pull_reques
 def main(argv=None, runner=run_all):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--live", action="store_true", help="write the Dependency Dashboard issues")
+    parser.add_argument("--pull-requests", action="store_true",
+                        help="run the pull_requests repositories in their own lane; with --live, open pull requests")
     args = parser.parse_args(argv)
-    report = runner(json.loads(CONFIG.read_text()), args.live, LOGS)
+    report = runner(json.loads(CONFIG.read_text()), args.live, LOGS, args.pull_requests)
     print(json.dumps(report, indent=2))
     return 0 if report["ok"] else 1
 
