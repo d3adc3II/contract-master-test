@@ -1,13 +1,16 @@
 """scripts/renovate_run.py: one Renovate run per organization, dashboards only (D3S-190)."""
 import contextlib
+import copy
 import importlib.util
 import io
 import json
+import os
 import stat
 import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from contract_master.contracts import ROOT, ProviderError
 
@@ -19,10 +22,17 @@ TOKEN = "ghs_secret"
 CONFIG = {
     "version": "1.2.3", "image": "example/renovate@sha256:" + "a" * 64,
     "app": {"slug": "bot", "app_id": 7, "key_reference": "op://vault/item/key"},
-    "installations": [{"owner": "one", "installation_id": 11, "repositories": ["a", "b"]},
+    "installations": [{"owner": "one", "installation_id": 11, "repositories": ["a", "b"], "pull_requests": ["b"]},
                       {"owner": "two", "installation_id": 22, "repositories": ["c"]}],
-    "force": {"automerge": False},
+    "force": {"automerge": False, "dependencyDashboardApproval": True},
+    "pull_request_force": {"platformCommit": "enabled"},
+    "pull_request_rules": [{"matchUpdateTypes": ["major"], "dependencyDashboardApproval": True}],
 }
+
+
+# Renovate 45.39.2 update types other than minor and patch (lib/config/types.ts UpdateType).
+HELD_UPDATE_TYPES = {"major", "pin", "digest", "pinDigest", "lockFileMaintenance", "lockfileUpdate", "rollback",
+                     "bump", "replacement"}
 
 
 def line(repo, msg="Repository finished", level=30, **extra):
@@ -37,9 +47,10 @@ class World:
     """GitHub and podman stand-ins; `issues` is what GitHub lists for the App in each repository."""
 
     def __init__(self):
-        self.logs = {"one": finished("one/a", "one/b"), "two": finished("two/c")}
+        self.logs = {"one": finished("one/a"), "one-pr": finished("one/b"), "two": finished("two/c")}
         self.codes, self.raises, self.refuse, self.cleanup = {}, {}, None, 0
         self.issues = {repo: [self.dashboard(repo)] for repo in ("one/a", "one/b", "two/c")}
+        self.pulls = {repo: [] for repo in self.issues}
         self.requests, self.runs = [], []
 
     @staticmethod
@@ -52,7 +63,26 @@ class World:
             if path == "/app/installations/" + str(self.refuse) + "/access_tokens":
                 raise ProviderError("GitHub write failed (404): Not Found")
             return {"token": TOKEN}
-        return self.issues[path.split("/repos/")[1].split("/issues")[0]]
+        repo, kind = path.split("/repos/")[1].split("?")[0].rsplit("/", 1)
+        answer = (self.issues if kind == "issues" else self.pulls)[repo]
+        if isinstance(answer, Exception):
+            raise answer
+        if kind == "pulls":
+            page = int(path.split("&page=")[1])
+            return answer[(page - 1) * 100:page * 100]
+        return answer
+
+    @staticmethod
+    def pull(repo, number, ref, login="bot[bot]"):
+        return {"html_url": "https://github.com/" + repo + "/pull/" + str(number), "number": number,
+                "head": {"ref": ref}, "user": {"login": login}}
+
+    def open_pull(self, repo, number, ref, login="bot[bot]"):
+        """An open pull request: GitHub lists it under /pulls and, as an issue, under /issues."""
+        self.pulls[repo].append(self.pull(repo, number, ref, login))
+        if login == "bot[bot]":
+            self.issues[repo].append({"title": "Update x", "html_url": "https://github.com/" + repo + "/pull/"
+                                      + str(number), "number": number, "pull_request": {}})
 
     def podman(self, argv, **options):
         self.runs.append((argv, options))
@@ -76,12 +106,21 @@ class RenovateRunTests(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.logs = Path(temp.name) / "renovate"
 
-    def run_all(self, live=True):
-        return renovate.run_all(CONFIG, live, self.logs, http=self.world.http, run=self.world.podman,
+    def run_all(self, live=True, config=CONFIG, pull_requests=True):
+        return renovate.run_all(config, live, self.logs, pull_requests=pull_requests, http=self.world.http,
+                                run=self.world.podman,
                                 key_reader=lambda reference: b"key", signer=lambda data, key: b"signature")
 
     def settings(self, index=0):
         return json.loads(self.world.runs[index][1]["env"]["RENOVATE_CONFIG"])
+
+    def named(self, name):
+        return next(json.loads(options["env"]["RENOVATE_CONFIG"]) for argv, options in self.world.runs
+                    if argv[1] == "run" and argv[argv.index("--name") + 1] == name)
+
+    def token_bodies(self, installation_id):
+        return [body for method, path, body, _ in self.world.requests
+                if method == "POST" and "/" + str(installation_id) + "/" in path]
 
     def problems(self, report, repo):
         return " ".join(report["repositories"][repo]["problems"])
@@ -112,8 +151,93 @@ class RenovateRunTests(unittest.TestCase):
         self.assertNotIn("dryRun", settings)
         self.assertIs(settings["onboarding"], False)
         self.assertEqual(settings["requireConfig"], "required")
-        self.assertEqual(settings["repositories"], ["one/a", "one/b"])
-        self.assertEqual(settings["force"], {"automerge": False})
+        self.assertEqual(settings["repositories"], ["one/a"])
+        self.assertEqual(settings["force"], CONFIG["force"])
+
+    def test_pull_request_repositories_run_in_their_own_container(self):
+        self.assertTrue(self.run_all()["ok"])
+        names = [argv[argv.index("--name") + 1] for argv, _ in self.world.runs]
+        self.assertEqual(names, ["renovate-one", "renovate-one-pr", "renovate-two"])
+        self.assertEqual([self.settings(index)["repositories"] for index in range(3)],
+                         [["one/a"], ["one/b"], ["two/c"]])
+        self.assertTrue((self.logs / "one-pr.log").exists())
+
+    def test_pull_request_token_writes_code_only_for_those_repositories_when_live(self):
+        self.run_all()
+        writes = {tuple(body["repositories"]): {name for name, level in body["permissions"].items()
+                                                if level == "write"} for body in self.token_bodies(11)}
+        self.assertEqual(writes, {("a",): {"issues"}, ("b",): {"contents", "pull_requests", "issues"}})
+
+    def test_dry_run_tokens_are_read_only_for_pull_request_repositories_too(self):
+        self.run_all(live=False)
+        bodies = self.token_bodies(11) + self.token_bodies(22)
+        self.assertEqual(len(bodies), 3)
+        self.assertFalse([body for body in bodies if "write" in body["permissions"].values()])
+
+    def test_pull_request_run_forces_its_own_settings(self):
+        self.run_all()
+        self.assertEqual(self.named("renovate-one-pr")["force"], {"automerge": False, "platformCommit": "enabled"})
+        self.assertEqual(self.named("renovate-one")["force"], CONFIG["force"])
+        self.assertEqual(self.named("renovate-two")["force"], CONFIG["force"])
+
+    def test_pull_request_rules_are_ordinary_settings_so_security_rules_survive(self):
+        self.run_all()
+        self.assertEqual(self.named("renovate-one-pr")["packageRules"], CONFIG["pull_request_rules"])
+        self.assertNotIn("packageRules", self.named("renovate-one-pr")["force"])
+        self.assertNotIn("packageRules", self.named("renovate-one"))
+        self.assertNotIn("packageRules", self.named("renovate-two"))
+
+    def test_without_the_flag_every_repository_stays_dashboard_only(self):
+        self.world.logs["one"] = finished("one/a", "one/b")
+        for live in (True, False):
+            with self.subTest(live=live):
+                self.world.runs, self.world.requests = [], []
+                report = self.run_all(live, pull_requests=False)
+                self.assertTrue(report["ok"], report)
+                names = [argv[argv.index("--name") + 1] for argv, _ in self.world.runs]
+                self.assertEqual(names, ["renovate-one", "renovate-two"])
+                self.assertEqual(self.settings()["repositories"], ["one/a", "one/b"])
+                self.assertEqual(self.settings()["force"], CONFIG["force"])
+                self.assertNotIn("packageRules", self.settings())
+                for body in self.token_bodies(11):
+                    self.assertEqual(body["permissions"]["contents"], "read")
+                    self.assertEqual(body["permissions"]["pull_requests"], "read")
+                self.assertFalse([path for method, path, _, _ in self.world.requests if "/pulls" in path])
+
+    def test_without_the_flag_an_app_pull_request_is_a_problem_everywhere(self):
+        self.world.logs["one"] = finished("one/a", "one/b")
+        self.world.open_pull("one/b", 5, "renovate/weekly-minor-and-patch-updates")
+        report = self.run_all(pull_requests=False)
+        self.assertFalse(report["ok"])
+        self.assertIn("https://github.com/one/b/pull/5", self.problems(report, "one/b"))
+
+    def test_stray_pull_request_repository_is_refused_without_the_flag_too(self):
+        config = copy.deepcopy(CONFIG)
+        config["installations"][0]["pull_requests"] = ["z"]
+        report = self.run_all(config=config, pull_requests=False)
+        self.assertIn("one/z", " ".join(report["errors"]))
+        self.assertEqual(self.token_bodies(11), [])
+
+    def test_pull_request_repository_outside_the_installation_is_refused(self):
+        config = copy.deepcopy(CONFIG)
+        config["installations"][0]["pull_requests"] = ["z"]
+        report = self.run_all(config=config)
+        self.assertFalse(report["ok"])
+        self.assertIn("one/z", " ".join(report["errors"]))
+        self.assertEqual(self.token_bodies(11), [])
+        self.assertEqual([argv for argv, _ in self.world.runs if "renovate-two" not in argv], [])
+        self.assertIn("did not finish", self.problems(report, "one/a"))
+        self.assertEqual(report["repositories"]["two/c"]["problems"], [])
+
+    def test_log_level_can_be_raised_for_a_proof_run(self):
+        for raised, level in (("debug", "debug"), (None, "info")):
+            with self.subTest(level=level), mock.patch.dict(os.environ):
+                os.environ.pop("RENOVATE_RUN_LOG_LEVEL", None)
+                if raised:
+                    os.environ["RENOVATE_RUN_LOG_LEVEL"] = raised
+                self.world.runs = []
+                self.run_all()
+                self.assertEqual({options["env"]["LOG_LEVEL"] for _, options in self.world.runs}, {level})
 
     def test_token_is_never_an_argument_and_never_in_the_saved_log(self):
         self.world.logs["one"] += "\n" + line("one/a", msg="url " + TOKEN)
@@ -154,7 +278,7 @@ class RenovateRunTests(unittest.TestCase):
         self.assertEqual(report["repositories"]["two/c"]["result"], "disabled-no-config")
 
     def test_repository_that_never_finished_fails(self):
-        self.world.logs["one"] = finished("one/a")
+        self.world.logs["one-pr"] = ""
         report = self.run_all()
         self.assertFalse(report["ok"])
         self.assertIn("did not finish", self.problems(report, "one/b"))
@@ -179,8 +303,56 @@ class RenovateRunTests(unittest.TestCase):
                 self.assertFalse(report["ok"])
                 self.assertIn("https://github.com/two/c/pull/9", self.problems(report, "two/c"))
 
+    def test_renovate_branch_pull_request_is_fine_in_a_pull_request_repository(self):
+        self.world.open_pull("one/b", 5, "renovate/weekly-minor-and-patch-updates")
+        report = self.run_all()
+        self.assertTrue(report["ok"], report)
+        self.assertEqual(report["repositories"]["one/b"]["problems"], [])
+
+    def test_other_branch_pull_request_fails_in_a_pull_request_repository(self):
+        self.world.open_pull("one/b", 5, "fix/x")
+        report = self.run_all()
+        self.assertFalse(report["ok"])
+        self.assertIn("https://github.com/one/b/pull/5", self.problems(report, "one/b"))
+
+    def test_someone_elses_pull_request_is_not_judged(self):
+        self.world.open_pull("one/b", 6, "fix/x", login="person")
+        self.assertTrue(self.run_all()["ok"])
+
+    def test_pull_request_in_a_dashboard_repository_of_the_same_organization_still_fails(self):
+        self.world.open_pull("one/a", 7, "renovate/weekly-minor-and-patch-updates")
+        report = self.run_all()
+        self.assertFalse(report["ok"])
+        self.assertIn("https://github.com/one/a/pull/7", self.problems(report, "one/a"))
+
+    def test_unreadable_pull_requests_fail_that_repository(self):
+        self.world.pulls["one/b"] = ProviderError("GitHub read failed (502)")
+        report = self.run_all()
+        self.assertFalse(report["ok"])
+        self.assertIn("could not read its pull requests", self.problems(report, "one/b"))
+        self.assertEqual(report["repositories"]["one/a"]["problems"], [])
+
+    def test_pull_requests_are_read_only_where_they_may_open(self):
+        self.run_all()
+        read = [path for method, path, _, _ in self.world.requests if method == "GET" and "/pulls" in path]
+        self.assertEqual(read, ["/repos/one/b/pulls?state=open&per_page=100&page=1"])
+
+    def test_app_pull_request_behind_a_full_page_of_other_pull_requests_is_still_judged(self):
+        self.world.pulls["one/b"] = [World.pull("one/b", number, "feature", "person") for number in range(100)]
+        self.world.open_pull("one/b", 100, "fix/x")
+        report = self.run_all()
+        self.assertIn("https://github.com/one/b/pull/100", self.problems(report, "one/b"))
+
+    def test_too_many_open_pull_requests_fail_that_repository(self):
+        self.world.pulls["one/b"] = [World.pull("one/b", number, "feature", "person")
+                                     for number in range(renovate.MAX_PULL_PAGES * 100 + 1)]
+        report = self.run_all()
+        self.assertFalse(report["ok"])
+        self.assertIn("could not read its pull requests", self.problems(report, "one/b"))
+
     def test_logged_error_fails_and_warning_is_only_reported(self):
-        self.world.logs["one"] += "\n" + line("one/a", "lookup broke", 50) + "\n" + line("one/b", "slow", 40)
+        self.world.logs["one"] += "\n" + line("one/a", "lookup broke", 50)
+        self.world.logs["one-pr"] += "\n" + line("one/b", "slow", 40)
         report = self.run_all()
         self.assertIn("lookup broke", self.problems(report, "one/a"))
         self.assertEqual(report["repositories"]["one/b"]["problems"], [])
@@ -236,9 +408,17 @@ class RenovateRunTests(unittest.TestCase):
         for ok, code in ((True, 0), (False, 1)):
             out = io.StringIO()
             with contextlib.redirect_stdout(out):
-                result = renovate.main(["--live"], runner=lambda config, live, logs: {"ok": ok, "live": live})
+                result = renovate.main(["--live"], runner=lambda config, live, logs, pull_requests:
+                                       {"ok": ok, "live": live, "pull_requests": pull_requests})
             self.assertEqual(result, code)
-            self.assertEqual(json.loads(out.getvalue()), {"ok": ok, "live": True})
+            self.assertEqual(json.loads(out.getvalue()), {"ok": ok, "live": True, "pull_requests": False})
+
+    def test_main_opens_pull_requests_only_with_the_flag(self):
+        seen = []
+        with contextlib.redirect_stdout(io.StringIO()):
+            renovate.main(["--live", "--pull-requests"],
+                          runner=lambda config, live, logs, pull_requests: seen.append(pull_requests) or {"ok": True})
+        self.assertEqual(seen, [True])
 
 
 class RenovateRunnerConfigTests(unittest.TestCase):
@@ -259,6 +439,32 @@ class RenovateRunnerConfigTests(unittest.TestCase):
 
     def test_image_is_pinned_by_digest(self):
         self.assertRegex(self.config["image"], r"@sha256:[0-9a-f]{64}$")
+
+    def test_pull_request_repositories_have_an_enabled_dependency_review(self):
+        opened = set()
+        for entry in self.config["installations"]:
+            for name in entry.get("pull_requests", []):
+                self.assertIn(name, entry["repositories"])
+                repo = entry["owner"] + "/" + name
+                self.assertIs(self.registry[repo]["dependency_review"]["enabled"], True, repo)
+                opened.add(repo)
+        self.assertEqual(opened, {"d3hl/subscription-tracker"})
+
+    def test_pull_request_settings_keep_everything_but_patch_and_minor_behind_approval(self):
+        force = self.config["pull_request_force"]
+        self.assertEqual(force["platformCommit"], "enabled")
+        self.assertEqual(force["enabledManagers"], ["npm"])
+        self.assertNotIn("dependencyDashboardApproval", force)
+        self.assertNotIn("automerge", force)
+        # Forced packageRules would replace the rules Renovate generates for vulnerability alerts.
+        self.assertNotIn("packageRules", force)
+        rules = self.config["pull_request_rules"]
+        self.assertEqual(set(rules[0]["matchUpdateTypes"]), HELD_UPDATE_TYPES)
+        self.assertIs(rules[0]["dependencyDashboardApproval"], True)
+        self.assertIn({"matchUpdateTypes": ["major"], "minimumReleaseAge": "30 days"}, rules)
+        self.assertEqual(rules[-1], {"matchUpdateTypes": ["minor", "patch"],
+                                     "groupName": "weekly minor and patch updates",
+                                     "dependencyDashboardApproval": False})
 
     def test_forced_settings_hold_for_security_updates_too(self):
         for settings in (self.config["force"], self.config["force"]["vulnerabilityAlerts"]):
