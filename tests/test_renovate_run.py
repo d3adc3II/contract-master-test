@@ -166,7 +166,18 @@ class RenovateRunTests(unittest.TestCase):
         self.run_all()
         writes = {tuple(body["repositories"]): {name for name, level in body["permissions"].items()
                                                 if level == "write"} for body in self.token_bodies(11)}
-        self.assertEqual(writes, {("a",): {"issues"}, ("b",): {"contents", "pull_requests", "issues"}})
+        self.assertEqual(writes, {("a",): {"issues"}, ("b",): {"contents", "pull_requests", "statuses", "issues"}})
+
+    def test_only_pull_request_tokens_may_set_commit_statuses(self):
+        # Renovate sets a status on every branch it creates; a refused status ends the repository as
+        # "repository-changed" (live run 2026-12-19). Dashboard tokens never need it.
+        for live, level in ((True, "write"), (False, "read")):
+            with self.subTest(live=live):
+                self.world.requests = []
+                self.run_all(live)
+                levels = {tuple(body["repositories"]): body["permissions"].get("statuses")
+                          for body in self.token_bodies(11) + self.token_bodies(22)}
+                self.assertEqual(levels, {("a",): None, ("b",): level, ("c",): None})
 
     def test_dry_run_tokens_are_read_only_for_pull_request_repositories_too(self):
         self.run_all(live=False)
@@ -202,6 +213,7 @@ class RenovateRunTests(unittest.TestCase):
                 for body in self.token_bodies(11):
                     self.assertEqual(body["permissions"]["contents"], "read")
                     self.assertEqual(body["permissions"]["pull_requests"], "read")
+                    self.assertNotIn("statuses", body["permissions"])
                 self.assertFalse([path for method, path, _, _ in self.world.requests if "/pulls" in path])
 
     def test_without_the_flag_an_app_pull_request_is_a_problem_everywhere(self):

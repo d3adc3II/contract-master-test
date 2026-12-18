@@ -236,8 +236,12 @@ Repositories listed in an installation's `pull_requests` (only `subscription-tra
 [design](../plans/renovate-runner.md#pull-requests-for-registered-repositories-d3s-191)) get pull
 requests only when the command adds `--pull-requests`; without it they stay dashboard-only. With
 the flag they run in a second container, `renovate-<owner>-pr`, with its own log
-`<owner>-pr.log`, and only `--live --pull-requests` gives that run a token that may write code and
-pull requests, in those repositories only. Its forced settings are the common `force` without the
+`<owner>-pr.log`, and only `--live --pull-requests` gives that run a token that may write code,
+pull requests and commit statuses, in those repositories only. Renovate sets a status on every
+branch it creates, and GitHub refusing it ends the repository as `repository-changed` with a
+branch but no pull request, so the App needs "Commit statuses: read and write" on every
+installation before a `--pull-requests` run (missing on 2026-12-19). Plain `--live` asks for no
+statuses. Its forced settings are the common `force` without the
 top-level dashboard approval, plus `pull_request_force`: GitHub-signed commits (`platformCommit`)
 and the npm manager only. Its `pull_request_rules` are ordinary settings, so Renovate's own
 vulnerability-alert rules survive: they open the weekly patch/minor group and keep majors,

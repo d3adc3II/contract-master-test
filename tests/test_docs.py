@@ -57,6 +57,7 @@ class RenovateRunnerDocsTests(unittest.TestCase):
         self.assertIn("`renovate/` branch", text)
         self.assertIn("RENOVATE_RUN_LOG_LEVEL=debug", text)
         self.assertIn("--live --pull-requests", text)
+        self.assertIn("\"Commit statuses: read and write\"", text)
 
 
 class VerifierDocsTests(unittest.TestCase):
