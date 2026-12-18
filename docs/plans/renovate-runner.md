@@ -63,3 +63,80 @@ issue in each, and no pull request yet. The `d3hl-renovate` App exists and each 
 
 After one weekly run, every product repository has a Dependency Dashboard issue and no Renovate
 pull request (D3S-190).
+
+## Pull requests for registered repositories (D3S-191)
+
+Design approved by the owner on 2026-12-18. Rollout of [Host maintenance, Part C](host-maintenance-bot.md).
+
+### Why
+
+`dependency_review` (merged in #184) can merge a Renovate pull request in subscription-tracker, but the
+runner never lets one open. The owner wants Renovate's weekly patch/minor group opened as a pull request
+there, majors still behind dashboard approval, and the other four repositories unchanged, then a
+two-week watch before the next repository.
+
+### Goals, non-goals, anti-goals
+
+- **Goal:** for repositories listed in `pull_requests`, Renovate opens the weekly patch/minor group as a
+  pull request that `review-scan` can accept: GitHub-signed commits, only `package.json` and
+  `package-lock.json`, a `renovate/` branch.
+- **Goal:** the runner, not the repository's `renovate.json`, keeps majors, lockfile maintenance and
+  every other update type behind dashboard approval. `renovate.json` is in task scope, so it is no guard.
+- **Non-goal:** automerge, other repositories, other managers (GitHub Actions, Docker).
+- **Anti-goal:** a pull request in a repository not in `pull_requests`, a token that may write code
+  anywhere else, or a run that reports success while an update type the owner did not open is open.
+
+### Approaches
+
+| Option | Trade-off | Verdict |
+|---|---|---|
+| Runner forces the rules per repository (`force.packageRules`) | the repository's own `packageRules` are ignored there; needs a dry-run proof | **chosen (owner, 2026-12-18)** |
+| `renovate.json` lifts approval for patch/minor | simpler; a task or a person could open majors by editing it | rejected |
+
+### What Renovate 45.39.2 does with `force` (source, `lib/config/utils.ts`)
+
+`mergeChildConfig` ends with `{ ...config, ...config.force }`, after every merge, including after each
+package rule. So a top-level forced `dependencyDashboardApproval: true` can never be lifted for one
+update type, and a forced `packageRules` replaces the repository's `packageRules` instead of being
+added to them. The design relies on both; the dry run below must show them before `--live`.
+
+### Design
+
+- **Config:** each installation may list `pull_requests`, a subset of its `repositories`.
+  `pull_request_force` (top level, reviewed) holds the extra forced settings for those repositories.
+- **Two runs per organization when needed:** the dashboard-only repositories run exactly as today. The
+  `pull_requests` repositories run in their own container with their own token.
+- **Token for `pull_requests` repositories, `--live` only:** Contents and Pull requests write, Issues
+  write, Dependabot alerts and Metadata read, for those repositories only. A dry run keeps today's
+  read-only token.
+- **Forced settings for them:** the common `force` without its top-level `dependencyDashboardApproval`,
+  plus `platformCommit: "enabled"` (GitHub creates and signs the commits, which `review-scan` requires),
+  `enabledManagers: ["npm"]`, and `packageRules`:
+  1. every update type except `minor` and `patch`: `dependencyDashboardApproval: true`
+     (majors keep `minimumReleaseAge: "30 days"`);
+  2. `minor` and `patch`: `groupName: "weekly minor and patch updates"`,
+     `dependencyDashboardApproval: false`.
+  `automerge: false` and the full `vulnerabilityAlerts` object stay forced.
+- **Result:** in a `pull_requests` repository an open App pull request is fine only on a `renovate/`
+  branch; anywhere else it is still a problem. Pull requests are read from `/pulls`, which gives the
+  branch.
+- **subscription-tracker's `renovate.json`** needs no change: its `packageRules` are replaced and its
+  top-level approval is overridden per rule. Its text will no longer describe what runs; a later task
+  may align it.
+
+### Steps
+
+1. Tests first in `tests/test_renovate_run.py`: the split runs, each token's repositories and
+   permissions (read-only in a dry run), the forced settings per run, the PR judgement, and that a
+   repository in `pull_requests` but not in `repositories` is refused.
+2. `config/renovate-runner.json` and `scripts/renovate_run.py`; docs in orca.md "Renovate runner".
+3. Full suite, pull request, Antigravity review, merge.
+4. Dry run with `LOG_LEVEL=debug`: the log must show the patch/minor branch as not needing approval,
+   majors and lockfile maintenance as pending approval, and only the npm manager. If not, stop and redesign.
+5. The owner approves the first `--live` run; the first pull request must pass `review-scan`.
+
+### Acceptance
+
+A Renovate patch/minor pull request opens in subscription-tracker only, with signed commits touching only
+`package.json` and `package-lock.json`, and merges only through `dependency_review`; majors stay on
+the dashboard; the other repositories get none.
