@@ -205,6 +205,10 @@ class SkillsPolicyTests(unittest.TestCase):
         for phrase in ("one Linear issue", "`manual` and `needs-approval`", "no machine block", "link it in the PR"):
             self.assertIn(phrase, manual, phrase)
 
+    def test_manual_issues_are_exempt_from_the_block_and_validate_issue(self):
+        written = flat(read("docs/policies/workflow.md").split("### Claude-written issues")[1].split("\n## ")[0])
+        self.assertIn("has no machine block and skips `validate-issue`", written)
+
     def test_policy_keeps_conflicting_skills_out_of_linear_tasks(self):
         unused = read("docs/policies/skills.md").split("## Not used for Linear tasks")[1].split("\n## ")[0]
         for skill in ("implement", "implement-spec", "to-spec", "to-tickets", "triage", "code-review"):

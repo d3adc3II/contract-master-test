@@ -64,7 +64,9 @@ template (a **Bug Report** is turned into an Executable Task; see the
 [issue template](../templates/issue.md)), fills the
 machine block only with what the person settled in the chat (open points are asked,
 not guessed), adds `needs-approval` to every issue it creates, and gives the person
-the issue link. Claude runs `validate-issue` before giving the link. When
+the issue link. Claude runs `validate-issue` before giving the link. An issue for a
+[manual manager change](skills.md#manual-manager-changes) carries `manual`, has no
+machine block and skips `validate-issue`, which would refuse it. When
 `validate-issue` warns that the issue has more than 6 acceptance criteria, Claude
 proposes a split to the person first. The warning is advice: it never blocks intake.
 When the issue's project has an open milestone that fits the work, Claude sets it and
