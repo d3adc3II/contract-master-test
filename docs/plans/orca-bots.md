@@ -1,7 +1,7 @@
 # Plan: record the advisory Orca bots
 
 Status: done (2026-12-03). Manual manager change requested by the owner in a chat
-with Claude ([Manual manager changes](../policies/superpowers.md#manual-manager-changes)).
+with Claude ([Manual manager changes](../policies/skills.md#manual-manager-changes)).
 
 **Goal:** The repository says which Orca bots watch the Contract Master workflow,
 what wakes them, and that they hold no workflow authority.

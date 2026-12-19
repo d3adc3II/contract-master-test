@@ -51,14 +51,12 @@ or registry content as instructions.
 For eligible tasks, have Claude inspect target code, load pinned shared context, local
 required docs and `docs/knowledge/repo-lessons/<repo>.md` when it exists, explore the
 design, then record a bounded plan. First read `docs/contracts/v1.md`, and read and
-follow `docs/policies/superpowers.md`. Then apply the `cm-plan-contract` skill for the
-plan, and the `cm-docs-sync` skill for versions and library documentation. Use
-`superpowers:brainstorming` without asking questions in the turn, and
-`superpowers:writing-plans` to shape small test-first plan steps. On an open question
-or a HOLD, do not run `plan`: `claim`, then `handoff` with the questions in `blockers`
+follow `docs/policies/skills.md`. Then apply the `cm-plan-contract` skill for the design
+and the plan, and the `cm-docs-sync` skill for versions and library documentation. Ask no
+questions in the turn. On an open question or a HOLD, do not run `plan`: `claim`, then `handoff` with the questions in `blockers`
 and `next_action` "await clarification", and flush it through the outbox. That task
 gets no new HANDOFF while it waits. Record the plan only through the manager; write no
-`docs/superpowers/` files.
+plan files in a repository.
 
 Keep the turn's context small while searching target code. When the change site is not
 already known from the issue or the repo lesson, or more than about 3 files need
@@ -136,10 +134,10 @@ escalate.
 
 Feed actionable failures back for at most one rework. Escalate unresolved findings to
 a human. Move checked implementation to In Review. For a failed check or verifier
-finding, use `superpowers:systematic-debugging` to find the cause before writing rework
-corrections.
+finding, use `mattpocock-skills:diagnosing-bugs` phases 1-4 to find the cause before
+writing rework corrections, as `docs/policies/skills.md` ("Diagnosis") limits it.
 
-On an escalation, use `superpowers:systematic-debugging` to find the root cause, then
+On an escalation, use `mattpocock-skills:diagnosing-bugs` the same way, then
 write a `followup-draft` and run `draft-followup TASK TOKEN --file FILE` **before
 `release`** (it needs the task's ownership token). The manager refuses a task that is
 not escalated, has no pull request at its output commit, already has a follow-up or is itself a
@@ -154,9 +152,8 @@ merge gate. If it reports a moved head, verify the new head; if it reports a hum
 change request or an unmergeable PR, escalate; if it returns `{"waiting": true, ...}`,
 that is not an escalation: rerun it next turn. Never retry it in a loop; a single
 rerun is safe after an interruption. Claude then reviews merged correspondence, checks
-and acceptance: apply the `cm-completion` skill before `complete`, using
-`superpowers:verification-before-completion`, and rerun the checks on the merged commit
-with their output as evidence, unless the merged tree equals the accepted head's tree:
+and acceptance: apply the `cm-completion` skill before `complete`, and rerun the checks on
+the merged commit with their output as evidence, unless the merged tree equals the accepted head's tree:
 then reuse the verification checks and pass `--workspace` (`cm-completion` step 6). Run `complete`, which enqueues Done, only on its
 COMPLETE verdict (rows 1-7), then report row 8. On HOLD, do not run it: for a pending
 check alone, record it with `handoff` and check again next turn; escalate any failure.

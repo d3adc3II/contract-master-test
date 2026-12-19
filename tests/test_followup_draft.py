@@ -320,7 +320,7 @@ class FollowupDocsTests(unittest.TestCase):
     def test_coordinator_phases_name_the_followup_route_and_gate(self):
         phases = self.read("docs/operations/coordinator-phases.md")
         self.assertIn("draft-followup", phases)
-        self.assertIn("superpowers:systematic-debugging", phases)
+        self.assertIn("mattpocock-skills:diagnosing-bugs", phases)
         self.assertNotIn("Until the outbox can send `draft_issue`", phases)
 
     def test_contracts_name_the_followup_draft_and_payload(self):

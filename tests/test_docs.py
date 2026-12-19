@@ -125,7 +125,7 @@ class VerifierDocsTests(unittest.TestCase):
         self.assertIn("spends no attempt", verification)
 
     def test_policies_name_antigravity_as_verifier(self):
-        for path in (CLAUDE_ROLE, "docs/policies/workflow.md", "docs/policies/superpowers.md"):
+        for path in (CLAUDE_ROLE, "docs/policies/workflow.md", "docs/policies/skills.md"):
             with self.subTest(path=path):
                 self.assertIn("Antigravity", read(path))
         self.assertIn("| Antigravity | Independent verification", read("docs/policies/workflow.md"))
@@ -152,9 +152,9 @@ class PlanningDocsTests(unittest.TestCase):
         guard = read("contract_master/guard.py")
         self.assertIn('READ_ONLY_AGENTS = {"Explore", "Plan", "claude-code-guide", "web-fetch"}', guard)
 
-    def test_superpowers_planning_row_uses_the_handoff_route(self):
-        row = next(line for line in read("docs/policies/superpowers.md").splitlines()
-                   if line.startswith("| planning | Claude | `superpowers:brainstorming`"))
+    def test_skills_policy_planning_row_uses_the_handoff_route(self):
+        row = next(line for line in read("docs/policies/skills.md").splitlines()
+                   if line.startswith("| planning | Claude | `cm-plan-contract`"))
         for term in ("`handoff`", "`blockers`", "through the manager outbox"):
             self.assertIn(term, row, term)
         self.assertNotIn("missing-information comment", row)
@@ -178,6 +178,42 @@ class PlanningDocsTests(unittest.TestCase):
                 text = read(path)
                 self.assertIn("\n## Settled (owner, 2026-12-09)\n", text)
                 self.assertNotIn("## Open questions", text)
+
+
+class SkillsPolicyTests(unittest.TestCase):
+    """docs/plans/replace-superpowers-skills.md."""
+
+    ACTIVE = ("AGENTS.md", CLAUDE_ROLE, "docs/policies/workflow.md", "docs/operations/coordinator-prompt.md",
+              "docs/operations/coordinator-phases.md", ".claude/skills/cm-completion/SKILL.md",
+              ".claude/skills/cm-docs-sync/SKILL.md", ".claude/skills/cm-plan-contract/SKILL.md",
+              ".claude/skills/cm-trust-review/SKILL.md")
+
+    def test_no_active_instruction_calls_a_disabled_superpowers_skill(self):
+        for path in self.ACTIVE:
+            with self.subTest(path=path):
+                self.assertNotIn("superpowers", read(path).lower())
+        self.assertNotIn("superpowers:", read("docs/policies/skills.md"))
+
+    def test_diagnosis_stops_before_the_fix_and_runs_code_only_in_the_sandbox(self):
+        policy = " ".join(read("docs/policies/skills.md").split())
+        for phrase in ("phases 1-4", "DeepSeek writes the fix", "`run-checks`", "no registered check reproduces"):
+            self.assertIn(phrase, policy, phrase)
+        self.assertEqual(flat(section("Verification")).count("`mattpocock-skills:diagnosing-bugs`"), 2)
+
+    def test_each_manual_change_has_one_held_linear_issue(self):
+        manual = flat(read("docs/policies/skills.md").split("## Manual manager changes")[1].split("\n## ")[0])
+        for phrase in ("one Linear issue", "`manual` and `needs-approval`", "no machine block", "link it in the PR"):
+            self.assertIn(phrase, manual, phrase)
+
+    def test_manual_issues_are_exempt_from_the_block_and_validate_issue(self):
+        written = flat(read("docs/policies/workflow.md").split("### Claude-written issues")[1].split("\n## ")[0])
+        self.assertIn("has no machine block and skips `validate-issue`", written)
+        self.assertIn("For a `manual` issue, reading it is enough", flat(read("docs/policies/workflow.md")))
+
+    def test_policy_keeps_conflicting_skills_out_of_linear_tasks(self):
+        unused = read("docs/policies/skills.md").split("## Not used for Linear tasks")[1].split("\n## ")[0]
+        for skill in ("implement", "implement-spec", "to-spec", "to-tickets", "triage", "code-review"):
+            self.assertIn("`" + skill + "`", unused, skill)
 
 
 class TrustReviewSkillTests(unittest.TestCase):
@@ -389,7 +425,10 @@ class CoordinatorTokenTests(unittest.TestCase):
         plugins = settings["enabledPlugins"]
         for plugin in ("cloudflare", "mcp-apps", "cowork-plugin-management", "image-generation", "1password"):
             self.assertIs(plugins[plugin + "@synced"], False, plugin)
-        self.assertNotIn("superpowers@synced", plugins)
+        # Both installs: the claude.ai sync and the marketplace copy another Orca profile enables.
+        for source in ("synced", "anthropic-plugin-directory"):
+            self.assertIs(plugins["superpowers@" + source], False, source)
+        self.assertIs(plugins["mattpocock-skills@claude-plugins-official"], True)
         denied = {entry["serverName"] for entry in settings["deniedMcpServers"]}
         for server in ("claude.ai Microsoft 365", "claude.ai Claude Docs", "agent-harnesses",
                        "claude-artifacts", "cloudflare"):
@@ -417,11 +456,11 @@ class CoordinatorTokenTests(unittest.TestCase):
         # Nothing imports the policies, so the turn itself must read them.
         self.assertIn("always `docs/policies/workflow.md`", flat)
         planning = " ".join(section("Planning").split())
-        self.assertIn("read and follow `docs/policies/superpowers.md`", planning)
-        self.assertLess(planning.index("docs/policies/superpowers.md"), planning.index("`cm-plan-contract`"))
+        self.assertIn("read and follow `docs/policies/skills.md`", planning)
+        self.assertLess(planning.index("docs/policies/skills.md"), planning.index("`cm-plan-contract`"))
         for path in ("docs/policies/workflow.md", "docs/contracts/v1.md", "docs/onboarding/repositories.md",
                      "docs/operations/orca.md", "docs/policies/context-and-security.md",
-                     "docs/policies/superpowers.md", "docs/operations/pilot.md", "docs/operations/HANDOFF.md"):
+                     "docs/policies/skills.md", "docs/operations/pilot.md", "docs/operations/HANDOFF.md"):
             self.assertIn(path, agents)
 
     def test_target_repo_lessons_moved_from_bd_memories(self):

@@ -79,7 +79,7 @@ repositories; the repo holds no secrets or real data); the owner can overrule.
 
 # Implementation plan
 
-> **For agentic workers:** this is a manual manager change ([superpowers policy](../policies/superpowers.md#manual-manager-changes)).
+> **For agentic workers:** this is a manual manager change ([skills policy](../policies/skills.md#manual-manager-changes)).
 > Claude runs the steps in this session with `superpowers:executing-plans`, outside any
 > coordinator turn (`turn-check` must report `free` before each work session). Steps
 > marked **(owner)** need the owner's GitHub or Linear admin rights. The DeepSeek probe in

@@ -22,8 +22,8 @@ Planning and tracking work:
 
 - [Workflow and ownership](docs/policies/workflow.md): before writing a Linear issue,
   moving a task between phases, or opening, reviewing or merging a PR.
-- [Superpowers skills by phase](docs/policies/superpowers.md): before planning a task,
-  changing contract-master itself, or using a superpowers skill.
+- [Skills by phase](docs/policies/skills.md): before planning a task, changing
+  contract-master itself, or using a planning, debugging or review skill.
 - [Issue tracker](docs/agents/issue-tracker.md) and [triage labels](docs/agents/triage-labels.md):
   before creating, editing or triaging an issue.
 - [Beads](docs/agents/beads.md): before recording a contract-master bug or a lesson, or
