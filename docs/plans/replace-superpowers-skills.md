@@ -3,7 +3,7 @@
 Manual manager change, approved by the owner in a chat session on 2026-12-19
 (`docs/policies/skills.md`, "Manual manager changes"). It touches policies, skills and
 `.claude/settings.json`, which are outside `governance_review.allowed_paths`, so a person
-merges this PR.
+merges this PR. Linear: [D3S-265](https://linear.app/d3space/issue/D3S-265).
 
 **Goal:** no phase depends on a skill whose process contradicts the workflow.
 
@@ -31,6 +31,9 @@ every session to use any skill that might apply.
   `@anthropic-plugin-directory`, which another Orca profile enables.
 - Rejected: the whole Matt Pocock flow. `implement` and `implement-spec` make Claude the
   implementer, `triage` bypasses the outbox, and `to-tickets` labels `ready-for-agent`.
+- Every manual manager change gets one Linear issue labelled `manual` and
+  `needs-approval`, so Linear shows every change to this repository. Before this, only
+  some had one.
 - Instructions and settings change in one PR, so no turn is told to use a disabled skill.
 
 ## Steps

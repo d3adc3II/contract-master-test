@@ -200,6 +200,11 @@ class SkillsPolicyTests(unittest.TestCase):
             self.assertIn(phrase, policy, phrase)
         self.assertEqual(flat(section("Verification")).count("`mattpocock-skills:diagnosing-bugs`"), 2)
 
+    def test_each_manual_change_has_one_held_linear_issue(self):
+        manual = flat(read("docs/policies/skills.md").split("## Manual manager changes")[1].split("\n## ")[0])
+        for phrase in ("one Linear issue", "`manual` and `needs-approval`", "no machine block", "link it in the PR"):
+            self.assertIn(phrase, manual, phrase)
+
     def test_policy_keeps_conflicting_skills_out_of_linear_tasks(self):
         unused = read("docs/policies/skills.md").split("## Not used for Linear tasks")[1].split("\n## ")[0]
         for skill in ("implement", "implement-spec", "to-spec", "to-tickets", "triage", "code-review"):

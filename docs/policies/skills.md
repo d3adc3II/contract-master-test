@@ -61,14 +61,19 @@ These `mattpocock-skills` are for other ways of working:
 ## Manual manager changes
 
 Changes to contract-master itself made by a person with Claude (like the files in
-[`docs/plans/`](../plans/)) are not Linear tasks. There Claude implements:
+[`docs/plans/`](../plans/)) are tracked in Linear but never queued: the manager does not
+run them. There Claude implements:
 
 1. Settle the design with the person, through `grill-with-docs` when decisions are open
    (the person types it; Claude can start `mattpocock-skills:grilling`).
-2. Write the plan to `docs/plans/<topic>.md`.
-3. Implement test-first with `mattpocock-skills:tdd`.
-4. Run `python3 -m unittest discover -s tests -v`.
-5. Review the branch with `mattpocock-skills:code-review`, then open a PR.
+2. Find or create one Linear issue for the change, labelled `manual` and
+   `needs-approval`, with no machine block ([issue tracker](../agents/issue-tracker.md)).
+   The person's request in the chat approves the work; the person moves the issue's status.
+3. Write the plan to `docs/plans/<topic>.md` and name the issue in it.
+4. Implement test-first with `mattpocock-skills:tdd`.
+5. Run `python3 -m unittest discover -s tests -v`.
+6. Review the branch with `mattpocock-skills:code-review`, then open a PR. Name the issue
+   in the PR title and link it in the PR body.
 
 Merging still follows the governance rules: Antigravity review with the Codex App merge,
 or a human merge.
