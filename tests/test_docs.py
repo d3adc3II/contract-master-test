@@ -416,7 +416,9 @@ class CoordinatorTokenTests(unittest.TestCase):
         self.assertIn("coordinator-prompt.md", agents)
         # Nothing imports the policies, so the turn itself must read them.
         self.assertIn("always `docs/policies/workflow.md`", flat)
-        self.assertIn("Read and follow `docs/policies/superpowers.md`", " ".join(section("Planning").split()))
+        planning = " ".join(section("Planning").split())
+        self.assertIn("read and follow `docs/policies/superpowers.md`", planning)
+        self.assertLess(planning.index("docs/policies/superpowers.md"), planning.index("`cm-plan-contract`"))
         for path in ("docs/policies/workflow.md", "docs/contracts/v1.md", "docs/onboarding/repositories.md",
                      "docs/operations/orca.md", "docs/policies/context-and-security.md",
                      "docs/policies/superpowers.md", "docs/operations/pilot.md", "docs/operations/HANDOFF.md"):
