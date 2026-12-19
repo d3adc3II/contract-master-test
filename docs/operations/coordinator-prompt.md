@@ -8,16 +8,15 @@ minutes." and stop. Otherwise its lease is yours: do not rerun `turn-start`,
 `turn-brief`, `reconcile` or the review commands. If `preflight` fails, run
 the turn without it.
 
-Then read by phase: always `docs/policies/context-and-security.md`
-and `docs/operations/HANDOFF.md`; read `docs/operations/orca.md` by section (`grep -n '^#'`, then
+Then read by phase: always `docs/policies/workflow.md`,
+`docs/policies/context-and-security.md` and `docs/operations/HANDOFF.md`; read `docs/operations/orca.md` by section (`grep -n '^#'`, then
 the sections that step needs) before any lease, outbox, dispatch, verification,
 `settle-external` or governance step; read `docs/operations/pilot.md` before any
 `--live` command; `docs/onboarding/repositories.md` only for onboarding or a registry
 lookup.
 Before the first `worker-start` or `antigravity-verify` of a turn, run
 `skills get orchestration` with the installed Orca CLI (resolved as in `orca.md`),
-never the plugin copy. The Orca scheduled automation runs this prompt (pilot gate 7). Run only
-from a clean `main` checkout.
+never the plugin copy. Run only from a clean `main` checkout.
 
 Claude plans and decides here; it never implements, commits or merges. Once
 `turn-start` succeeds, the guard hook refuses those actions until `turn-end`: a

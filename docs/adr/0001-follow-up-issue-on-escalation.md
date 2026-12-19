@@ -39,7 +39,7 @@ own approval. It also turns an investigation into a one-click approval.
 ## Considered options
 
 - **A third attempt** when checks pass and at most one criterion fails. Rejected: it
-  breaks the two-attempt rule in AGENTS.md.
+  breaks the two-attempt rule in workflow.md.
 - **Editing the escalated issue's machine block** (a new revision). Rejected: it
   overwrites the escalation's evidence. The escalated task and its PR stay intact as
   the record.

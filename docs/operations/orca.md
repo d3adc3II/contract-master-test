@@ -124,7 +124,8 @@ During a turn the guard (exit 2 blocks the call and tells Claude why):
 
 A refused `worker-start` never reached Orca: no Dispatch exists, so fix the flags and
 start once. A manual coordinator turn is guarded the same way once it runs
-`turn-start`. Outside turns, sessions get the rules as text through `CLAUDE.md`.
+`turn-start`. Outside turns, sessions get the rules as text through
+`docs/agents/claude-role.md`, which `CLAUDE.md` imports.
 While any turn lease is live, every Claude session in this checkout is guarded,
 including a person's chat session on the coordinator host (so Linear writes from chat
 are also blocked until `turn-end` or lease expiry); that matches the precheck's
