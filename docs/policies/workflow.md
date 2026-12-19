@@ -47,7 +47,7 @@ revision, which supersedes the old task. See
 and unmet dependencies stay unqueued. Unknown dependency shapes and partial provider
 reads fail closed. Use `python3 -m contract_master validate-issue <IDENTIFIER>` to
 check an issue's block, `repo:` label, scope, and checks read-only before removing
-`needs-approval`.
+`needs-approval`. For a `manual` issue, reading it is enough: it has no block to check.
 
 ### Claude-written issues
 
