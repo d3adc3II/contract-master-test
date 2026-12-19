@@ -6,9 +6,9 @@ description: Use when Claude is in the done phase for a Linear task or is about 
 # contract-master completion
 
 `docs/policies/workflow.md` owns the done gate (Phase gates step 6 and the Governance
-PRs section). `superpowers:verification-before-completion` says how to gather evidence;
-it does not change who accepts or where the record lives. When they differ, the policy
-wins. A GitHub merge notification is a hint, never proof (workflow: Phase gates step 6).
+PRs section); when this skill and the policy differ, the policy wins. Every claim rests on
+evidence read in this turn, or on stored evidence that step 6 lets you reuse. A GitHub
+merge notification is a hint, never proof (workflow: Phase gates step 6).
 An Orca `worker_done` settles one attempt; it is not product acceptance (workflow:
 "Orca task settlement and product acceptance are separate").
 
@@ -88,7 +88,7 @@ An Orca `worker_done` settles one attempt; it is not product acceptance (workflo
    the COMPLETION comment and the Linear Done status in the manager outbox;
    `review-confirm` moves the record to `done` and writes nothing to Linear. There is no
    separate Done write afterwards, and never a direct Linear or PR status write
-   (workflow: Phase gates step 6; Governance PRs; superpowers.md: "Every Linear
+   (workflow: Phase gates step 6; Governance PRs; skills.md: "Every Linear
    workflow write ... goes through the manager outbox").
 
    When the completed task is a linked follow-up, `complete --workspace` also closes

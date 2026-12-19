@@ -1,6 +1,6 @@
 # Linear integration guard, intake hygiene, and CLI helpers
 
-Manual manager change (see [superpowers policy](../policies/superpowers.md#manual-manager-changes)).
+Manual manager change (see [skills policy](../policies/skills.md#manual-manager-changes)).
 Tracks Beads `contract-master-ip6` and `contract-master-nsw`, plus intake/CLI hygiene
 observed in `.state/manager.sqlite3` and `.state/coordinator-turn-HANDOFF.md`.
 

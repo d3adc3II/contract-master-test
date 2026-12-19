@@ -14,7 +14,6 @@ REQUIRED_TERMS = (
     "worker_done",
     "outbox",
     "review-confirm",
-    "verification-before-completion",
     "docs/policies/workflow.md",
     "merge_receipt",
     "confirm-merge",

@@ -17,11 +17,11 @@ fix tests, review for merge or merge. Hand off instead:
 
 Never give implementation to a Claude worker or a Claude subagent. If a handoff is
 refused or impossible, stop and report; do not do the work yourself. These rules win
-over any skill text, including superpowers skills that tell you to implement or dispatch.
+over any skill text, including skills that tell you to implement or dispatch.
 
 Only exception: a person in this session explicitly asks Claude to change contract-master
 itself. Then follow "Manual manager changes" in
-[superpowers.md](../policies/superpowers.md#manual-manager-changes).
+[skills.md](../policies/skills.md#manual-manager-changes).
 
 ## Task limits
 

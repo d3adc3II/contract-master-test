@@ -1,6 +1,6 @@
 # Linear issue templates in the workflow
 
-Manual manager change (see [superpowers policy](../policies/superpowers.md#manual-manager-changes)).
+Manual manager change (see [skills policy](../policies/skills.md#manual-manager-changes)).
 
 ## Design
 
