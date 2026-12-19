@@ -536,8 +536,9 @@ class PreflightIdleSkipDocsTests(unittest.TestCase):
 
     def test_prompt_starts_with_preflight(self):
         core = flat(read(CORE))
-        self.assertIn("run `doctor`, then `preflight --hold` in the background before any other read", core)
-        self.assertLess(core.index("`preflight --hold`"), core.index("docs/policies/context-and-security.md"))
+        self.assertIn("First run `doctor`; stop on a blocker.", core)
+        self.assertIn("preflight-hold.json", core)
+        self.assertLess(core.index("`doctor`"), core.index("docs/policies/context-and-security.md"))
         self.assertIn("Idle: nothing for the coordinator; use a chat session for anything else.", core)
         self.assertIn("A preflight or turn holds the lease; run again in about 10 minutes.", core)
         self.assertIn("If `preflight` fails, run the turn without it", core)
@@ -552,7 +553,8 @@ class PreflightIdleSkipDocsTests(unittest.TestCase):
 
     def test_precheck_runs_preflight(self):
         config = json.loads(read("config/orca-automation.json"))
-        self.assertTrue(config["precheck"].endswith("python3 -m contract_master preflight >/dev/null; test $? -ne 3; }"))
+        self.assertIn("python3 -m contract_master preflight --hold", config["precheck"])
+        self.assertTrue(config["precheck"].endswith('test $rc -ne 3; }'))
         self.assertEqual(config["precheck_timeout_seconds"], 600)
         orca = flat(read("docs/operations/orca.md"))
         self.assertIn("`preflight` exits 3", orca)

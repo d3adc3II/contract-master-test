@@ -141,6 +141,17 @@ the same. It only warns: the prompt always runs, and any error exits 0 with no o
 A grep, a quoted command or a refused call does not count, so chat sessions are not
 warned. Run 833 shows why: twelve follow-ups after `turn-end` cost 88% of its session.
 
+### Precheck lease
+
+The precheck ends with `preflight --hold` (D3S-266, [plan](../plans/preflight-precheck-hold.md)).
+It deletes the old `~/.local/state/contract-master/preflight-hold.json` first, then writes the
+new result to a `.part` file and renames it, so a reader never sees partial JSON. Idle (exit 3)
+fails the precheck, so no turn starts, and `preflight` releases the lease itself. Work keeps the
+lease and starts the turn, which uses the file's `lease`, `brief`, `reconcile`, `gaps`, `scan` and
+`reviews` instead of rerunning them. A turn that never finishes leaves its lease to expire 60
+minutes after its last leased write, which can block the next tick for up to an hour. The
+precheck timeout is Orca's 600 s cap; measure the work path on ntnsg-rh3 before a live edit.
+
 ## Advisory bots
 
 Orca bots (installed Orca **1.4.281**) watch the workflow for the owner. They are

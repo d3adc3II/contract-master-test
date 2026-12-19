@@ -1,12 +1,10 @@
 # Coordinator turn
 
-First run `doctor`, then `preflight --hold` in the background before any other read,
-JSON to a private temp file. Stop if `doctor` lists a blocker. On `"idle": true`
-reply "Idle: nothing for the coordinator; use a chat session for anything else." and
-stop; on `"lease held"`, "A preflight or turn holds the lease; run again in about 10
-minutes." and stop. Otherwise its lease is yours: do not rerun `turn-start`,
-`turn-brief`, `reconcile` or the review commands. If `preflight` fails, run
-the turn without it.
+First run `doctor`; stop on a blocker. If `~/.local/state/contract-master/preflight-hold.json`
+has a non-null `lease`, the precheck holds the turn: use that lease (`orca.md`), and do not rerun `turn-start`, `turn-brief`, `reconcile` or the review commands.
+Otherwise run `preflight --hold`. On `"idle": true` reply "Idle: nothing for the coordinator;
+use a chat session for anything else." and stop; on `"lease held"`, "A preflight or turn holds
+the lease; run again in about 10 minutes." and stop. If `preflight` fails, run the turn without it.
 
 Then read by phase: always `docs/policies/workflow.md`,
 `docs/policies/context-and-security.md` and `docs/operations/HANDOFF.md`; read `docs/operations/orca.md` by section (`grep -n '^#'`, then
