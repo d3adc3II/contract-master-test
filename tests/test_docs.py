@@ -1,4 +1,5 @@
 import json
+import re
 import unittest
 
 from contract_master.contracts import ROOT
@@ -6,6 +7,8 @@ from contract_master.contracts import ROOT
 
 CORE = "docs/operations/coordinator-prompt.md"
 PHASES = "docs/operations/coordinator-phases.md"
+CLAUDE_ROLE = "docs/agents/claude-role.md"
+BEADS = "docs/agents/beads.md"
 
 
 def read(path):
@@ -122,7 +125,7 @@ class VerifierDocsTests(unittest.TestCase):
         self.assertIn("spends no attempt", verification)
 
     def test_policies_name_antigravity_as_verifier(self):
-        for path in ("AGENTS.md", "CLAUDE.md", "docs/policies/workflow.md", "docs/policies/superpowers.md"):
+        for path in (CLAUDE_ROLE, "docs/policies/workflow.md", "docs/policies/superpowers.md"):
             with self.subTest(path=path):
                 self.assertIn("Antigravity", read(path))
         self.assertIn("| Antigravity | Independent verification", read("docs/policies/workflow.md"))
@@ -195,23 +198,43 @@ class TrustReviewSkillTests(unittest.TestCase):
 
 
 class AgentInstructionTests(unittest.TestCase):
-    def test_agents_md_has_one_hand_written_beads_section(self):
-        text = read("AGENTS.md")
-        self.assertEqual(text.count("\n## Beads"), 1)
-        self.assertNotIn("BEGIN BEADS", text)
+    """docs/plans/agents-md-progressive-disclosure.md."""
+
+    def test_beads_rules_are_hand_written_and_disclosed(self):
+        text = read(BEADS)
         self.assertIn("bd remember", text)
         self.assertIn("--check", text)
+        for path in ("AGENTS.md", "CLAUDE.md", BEADS):
+            self.assertNotIn("BEGIN BEADS", read(path), path)
 
-    def test_claude_md_keeps_its_role_and_drops_generated_text(self):
-        text = read("CLAUDE.md")
-        self.assertNotIn("BEGIN BEADS", text)
-        self.assertNotIn("_Add your", text)
-        self.assertIn("Claude does not implement", text)
-        self.assertIn("Never give\nimplementation to a Claude worker or a Claude subagent", text)
+    def test_claude_md_only_imports_the_root_and_the_claude_role(self):
+        self.assertEqual(read("CLAUDE.md").split(), ["@AGENTS.md", "@" + CLAUDE_ROLE])
+
+    def test_claude_role_keeps_its_hard_rules(self):
+        text = flat(read(CLAUDE_ROLE))
+        for rule in ("Claude does not implement",
+                     "Never give implementation to a Claude worker or a Claude subagent",
+                     "never route around it", "`needs-approval`", "only the person removes that label",
+                     "Maximum two implementation attempts",
+                     "Preserve unknown worker ownership across interruption"):
+            self.assertIn(rule, text, rule)
+
+    def test_agents_md_is_a_short_index_for_every_agent(self):
+        text = read("AGENTS.md")
+        self.assertLessEqual(len(text.splitlines()), 50)
         self.assertIn("python3 -m unittest discover -s tests -v", text)
+        self.assertIn("1Password", text)
+        self.assertNotIn("\n@", text)  # imports load on every turn, and other agents see plain text
+        self.assertNotIn("Claude does not implement", text)  # workers receive AGENTS.md too
+
+    def test_agents_md_links_resolve(self):
+        links = re.findall(r"\]\(([^)#]+)", read("AGENTS.md"))
+        self.assertIn(BEADS, links)
+        for link in links:
+            self.assertTrue((ROOT / link).exists(), link)
 
     def test_no_stale_tracker_or_bootstrap_rules(self):
-        for path in ("AGENTS.md", "CLAUDE.md"):
+        for path in ("AGENTS.md", "CLAUDE.md", CLAUDE_ROLE, BEADS):
             text = read(path)
             for phrase in ("for ALL", "external issue trackers", "during initial implementation"):
                 with self.subTest(path=path, phrase=phrase):
@@ -390,7 +413,10 @@ class CoordinatorTokenTests(unittest.TestCase):
         self.assertIn("read `docs/operations/pilot.md` before any `--live` command", flat)
         self.assertIn("read `docs/operations/orca.md` by section", flat)
         agents = " ".join(read("AGENTS.md").split())
-        self.assertIn("A coordinator turn reads them by phase", agents)
+        self.assertIn("coordinator-prompt.md", agents)
+        # Nothing imports the policies, so the turn itself must read them.
+        self.assertIn("always `docs/policies/workflow.md`", flat)
+        self.assertIn("Read and follow `docs/policies/superpowers.md`", " ".join(section("Planning").split()))
         for path in ("docs/policies/workflow.md", "docs/contracts/v1.md", "docs/onboarding/repositories.md",
                      "docs/operations/orca.md", "docs/policies/context-and-security.md",
                      "docs/policies/superpowers.md", "docs/operations/pilot.md", "docs/operations/HANDOFF.md"):
@@ -464,11 +490,10 @@ class PreflightIdleSkipDocsTests(unittest.TestCase):
         self.assertIn("its `gaps` and `scan` name any repository behind and any PR to retry", core)
 
     def test_agents_md_lets_preflight_run_before_the_reading(self):
-        """PR #161 review (owner chose A): AGENTS.md and the prompt must agree on the order."""
+        """PR #161 review (owner chose A): AGENTS.md must not contradict the prompt's order."""
         agents = flat(read("AGENTS.md"))
-        self.assertIn("A coordinator turn starts with `preflight --hold` before these reads", agents)
-        self.assertIn("never flushes, merges, opens a PR or goes `--live`", agents)
-        self.assertIn("an idle turn stops there", agents)
+        self.assertIn("starts with `preflight --hold` and sets its own reading order", agents)
+        self.assertNotIn(": always", agents)
 
     def test_precheck_runs_preflight(self):
         config = json.loads(read("config/orca-automation.json"))

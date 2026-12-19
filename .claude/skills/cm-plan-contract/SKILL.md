@@ -69,7 +69,7 @@ task, which needs a machine-block revision not used before: an old revision retu
    row). An open question or a HOLD stops the plan; see below.
 4. **Write the steps** with `superpowers:writing-plans`, but only into the plan contract:
    no `docs/superpowers/` files, and none of its execution handoff. Claude does not
-   implement (superpowers.md: "Not used for Linear tasks"; `CLAUDE.md`).
+   implement (superpowers.md: "Not used for Linear tasks"; `docs/agents/claude-role.md`).
 5. **Check the plan** against both tables below, then write it as JSON and record it:
 
    ```

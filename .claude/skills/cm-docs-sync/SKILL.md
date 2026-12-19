@@ -74,7 +74,7 @@ outside the turns.
 ## When a fact is outdated
 
 Never edit `config/registry.json` to make a plan pass. During a coordinator turn the
-guard blocks the edit (CLAUDE.md); outside one, Claude changes contract-master only when
+guard blocks the edit (`docs/agents/claude-role.md`); outside one, Claude changes contract-master only when
 a person asks (`docs/policies/superpowers.md`, "Manual manager changes").
 
 | What is outdated | Where the change goes |

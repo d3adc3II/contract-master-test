@@ -52,7 +52,7 @@ For eligible tasks, have Claude inspect target code, load pinned shared context,
 required docs and `docs/knowledge/repo-lessons/<repo>.md` when it exists, explore the
 design, then record a bounded plan. Read `docs/contracts/v1.md` first. Apply the
 `cm-plan-contract` skill for the plan, and the `cm-docs-sync` skill for versions and
-library documentation. Follow `docs/policies/superpowers.md`: use
+library documentation. Read and follow `docs/policies/superpowers.md`: use
 `superpowers:brainstorming` without asking questions in the turn, and
 `superpowers:writing-plans` to shape small test-first plan steps. On an open question
 or a HOLD, do not run `plan`: `claim`, then `handoff` with the questions in `blockers`
