@@ -45,10 +45,24 @@ class OrcaUpgradeGateDocsTests(unittest.TestCase):
         orca = flat(read("docs/operations/orca.md"))
         self.assertIn("scripts/orca_upgrade_gate.py freeze --target", orca)
         self.assertIn("scripts/orca_upgrade_gate.py unfreeze --target", orca)
-        self.assertIn("OrcaUP's swap script does not call the gate yet", orca)
+        self.assertIn("The swap script calls the gate as `d3`", orca)
+        self.assertIn("it calls `freeze` after the checksum and before stopping Orca", orca)
+        self.assertIn("`unfreeze` after the readiness check passes", orca)
+        self.assertIn("After a rollback, or a stop failure, it does not unfreeze", orca)
+        self.assertNotIn("OrcaUP's swap script does not call the gate yet", orca)
         self.assertIn("OrcaUP swap", flat(read("docs/policies/workflow.md")))
+        workflow = flat(read("docs/policies/workflow.md"))
+        self.assertNotIn("not connected yet", workflow)
         self.assertIn("scripts/alma_worker_probe.py <dispatch-id>", read("docs/operations/runner-verification.md"))
-        self.assertIn("scripts/orca_upgrade_gate.py", read("docs/plans/host-maintenance-bot.md"))
+        evidence = read("docs/operations/runner-verification.md")
+        for term in ("ctx_787e18ed955c", "run_a9c3408325dd", "task_db97ff9db242",
+                     "ef27f06876ee3f5990840175039720d9922702f8", "2026-12-19T13:12:00+00:00"):
+            self.assertIn(term, evidence, term)
+        plan = flat(read("docs/plans/host-maintenance-bot.md"))
+        self.assertIn("scripts/orca_upgrade_gate.py", plan)
+        self.assertIn("2026-12-19 alma-worker probe passed and was recorded", plan)
+        self.assertIn("swap script on RH3 calls the gate", plan)
+        self.assertNotIn("It has not yet run against a real Dispatch", plan)
 
 
 class RenovateRunnerDocsTests(unittest.TestCase):

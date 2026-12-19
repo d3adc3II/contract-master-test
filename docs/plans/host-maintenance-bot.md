@@ -1,9 +1,11 @@
 # Host maintenance: Orca drift and dependency updates
 
 Manual manager change (`docs/policies/superpowers.md`, "Manual manager changes").
-Status: in progress (revised 2026-12-16). Part A (D3S-189) and Part D (D3S-188) are merged;
+Status: in progress (revised 2026-12-19). Part A (D3S-189) and Part D (D3S-188) are merged;
 Part A2 was redesigned without RH1, which was retired on 2026-12-16, and reduced to a gate
-around the existing OrcaUP swap on 2026-12-17. Tracking issue: D3S-187.
+around the existing OrcaUP swap on 2026-12-17. The 2026-12-19 alma-worker probe passed and
+was recorded, and the swap script on RH3 calls the gate; the remaining acceptance item is
+the next Orca version running through the gate with the owner watching. Tracking issue: D3S-187.
 
 Revision note: the first draft proposed a custom advisory bot that parsed manifests,
 created `needs-approval` Linear issues and ordered cross-repository bumps as a
@@ -180,9 +182,11 @@ first gated upgrade.
 - **Probe harness:** `scripts/alma_worker_probe.py` writes
   `probe-isolation/<dispatch-id>.json` ([runner
   verification](../operations/runner-verification.md#alma-worker-upgrade-probe-isolation-result)).
-  It has not yet run against a real Dispatch; until one passes and is recorded, the gate
-  refuses every upgrade. The runner model stays in the runner-verification.md evidence: no read-only
-  Orca output reports it.
+  The real read-only probe on alma-worker (Dispatch `ctx_787e18ed955c`, Orca 1.4.311)
+  passed and was recorded on 2026-12-19 ([evidence](../operations/runner-verification.md#alma-worker-upgrade-probe-evidence-2026-12-19)).
+  An upgrade whose probe record is missing or does not match it is still refused. The
+  runner model stays in the runner-verification.md evidence: no read-only Orca output
+  reports it.
 
 ### Part B — Renovate onboarding (detection, no PRs yet)
 

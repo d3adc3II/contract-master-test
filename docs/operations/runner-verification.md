@@ -216,6 +216,30 @@ next upgrade needs a new probe Dispatch and a new result. Between upgrades, isol
 rests on alma-worker's firewall ([worker host](worker-host.md#isolation)), not on
 this file.
 
+## alma-worker upgrade probe evidence (2026-12-19)
+
+A real read-only probe Dispatch on `alma-worker` passed and was recorded on
+2026-12-19, with agent `opencode2` and Orca `appVersion` 1.4.311:
+
+- Run `run_a9c3408325dd`, Task `task_db97ff9db242`, Dispatch `ctx_787e18ed955c`.
+- The worker reported hostname `alma-worker`, user `worker`, and changed nothing
+  (`Read-only probe complete`).
+- `python3 scripts/alma_worker_probe.py ctx_787e18ed955c` exited 0. The isolation
+  result had `endpoint_reachable_from_rh3: true`,
+  `coordinator_credentials_blocked: true`, `app_version: "1.4.311"`, and
+  `checked_at: 2026-12-19T13:12:00+00:00"`, and all checks `pass` (service,
+  privileges, environment, same_process, endpoint, and all 17 `path:` checks).
+- The worker was released (`worker-release --dispatch ctx_787e18ed955c`; state
+  succeeded, terminal released).
+- `python3 scripts/orca_upgrade_gate.py record-probe ctx_787e18ed955c` exited 0.
+  The record in `~/.local/state/contract-master/alma-worker-probe.json` has
+  `passed: true`, `finished_at: 2026-12-19T13:11:40Z`, `app_version: 1.4.311`,
+  `pin_version: 1.4.311`, and
+  `pin_commit: ef27f06876ee3f5990840175039720d9922702f8`.
+- The pve-orchenv pin commit `ef27f06876ee3f5990840175039720d9922702f8`
+  (2026-12-18T03:20:26Z, D3S-263) sets
+  `worker_host_orca_version: "1.4.311"`.
+
 ## alma-worker OpenCode Go probe (2026-12-08)
 
 After pve-orchenv D3S-182 (merged `01ca47b`) pinned `opencode-go/deepseek-v4.1-flash` in

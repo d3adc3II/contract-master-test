@@ -201,10 +201,10 @@ coordinator automation above triages, plans and dispatches.
 
 ## Orca upgrades on RH3
 
-OrcaUP's root script in `/opt/orca` swaps the app. **OrcaUP's swap script does not call
-the gate yet, so upgrades still run without these checks and without a freeze.** Once it
-does ([plan, Part A2](../plans/host-maintenance-bot.md)), it will call the gate as `d3`
-from its own systemd unit, never from an Orca worker:
+OrcaUP's root script in `/opt/orca` swaps the app. The swap script calls the gate as `d3`
+from its own systemd unit, never from an Orca worker: it calls `freeze` after the checksum
+and before stopping Orca, and `unfreeze` after the readiness check passes
+([plan, Part A2](../plans/host-maintenance-bot.md)):
 
 1. After the checksum, before stopping `orca-serve.service`:
    `python3 scripts/orca_upgrade_gate.py freeze --target <new>`. Non-zero: abort the
