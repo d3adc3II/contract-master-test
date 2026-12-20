@@ -1093,6 +1093,25 @@ class PhaseChangeTests(GovernanceFixture):
         record = self.verified("changes")
         self.assertEqual(self.gov.verify(KEY, self.evidence(record))["phase"], "awaiting_merge")
 
+    def test_an_illegal_change_is_refused_and_saves_nothing(self):
+        def escalated():
+            self.verified("changes")
+            return self.gov.verify(KEY, dict(self.evidence(self.gov.get(KEY), "changes"),
+                                             corrections=["Still wrong"]))
+
+        def merged():
+            self.verified()
+            return self.merge(self.app())
+
+        for phase, reach in (("escalated", escalated), ("merged", merged)):
+            with self.subTest(phase=phase):
+                self.setUp()
+                record = reach()
+                self.assertEqual(record["phase"], phase)
+                with self.assertRaisesRegex(ContractError, "Illegal governance phase change: " + phase):
+                    self.gov.withdraw(KEY, record["head_sha"], "too late")
+                self.assertEqual(self.gov.get(KEY), record)
+
     def test_a_reopened_pr_can_be_ineligible(self):
         self.intake()
         self.assertEqual(self.intake(pull=dict(copy.deepcopy(self.pull), state="closed"))["phase"], "closed")

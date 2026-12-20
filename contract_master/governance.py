@@ -13,8 +13,18 @@ from .contracts import ContractError, ProviderError, digest, safe_path, validate
 from .store import Store
 from .turns import TurnLease
 
-PHASES = ("verifying", "changes_requested", "awaiting_merge", "merged", "done", "escalated",
-          "closed", "ineligible")
+# Legal phase changes of a governance record; None is a record not saved yet. Task phases: phases.py.
+TRANSITIONS = {
+    None: ("verifying", "ineligible", "closed"),
+    "verifying": ("awaiting_merge", "changes_requested", "escalated", "ineligible", "closed"),
+    "changes_requested": ("verifying", "awaiting_merge", "escalated", "ineligible", "closed"),
+    "awaiting_merge": ("verifying", "merged", "escalated", "ineligible", "closed"),
+    "ineligible": ("verifying",),
+    "closed": ("verifying", "ineligible"),
+    "merged": ("done",),
+    "done": (),
+    "escalated": (),
+}
 FINAL = ("merged", "done")
 STICKY = FINAL + ("escalated",)
 FORBIDDEN_TOP = ("version", "automation_enabled", "linear_workspace", "reviewed_master_commits")
@@ -256,6 +266,11 @@ class Governance:
         return json.loads(row[0]) if row else None
 
     def _save(self, db, record):
+        """The only write of a record, so no phase change can bypass TRANSITIONS."""
+        stored, after = self._load(db, record["key"]), record["phase"]
+        before = stored["phase"] if stored else None
+        if after != before and after not in TRANSITIONS.get(before, ()):
+            raise ContractError("Illegal governance phase change: " + str(before) + " -> " + str(after))
         db.execute("INSERT OR REPLACE INTO pr_reviews VALUES(?,?)", (record["key"], json.dumps(record)))
 
     def _check_lease(self):
