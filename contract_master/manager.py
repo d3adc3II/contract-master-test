@@ -124,10 +124,10 @@ class _TaskMergeHooks:
         self.app, self.number, self.commit, self.policy = app, number, commit, policy
 
     def guard(self, pull):
-        if pull["head"]["sha"] != self.commit:
-            self.manager.observe_head(self.task_id, self.token, pull["head"]["sha"])
+        if pull.head_sha != self.commit:
+            self.manager.observe_head(self.task_id, self.token, pull.head_sha)
             raise ContractError("PR head moved after verification; verify the new head")
-        if (pull.get("base") or {}).get("ref") != github_app.base_branch(self.policy):
+        if pull.base_ref != github_app.base_branch(self.policy):
             raise ContractError("PR target branch moved; verify again")
 
     @contextmanager
@@ -526,25 +526,23 @@ class Manager:
         if not branch.startswith("task/") or issue["identifier"].lower() in branch.lower():
             # An issue ID in the branch name would let Linear auto-link and move the issue.
             raise ContractError("PR branch must be task/... without the issue identifier")
-        pull = app.find_pull(branch)
-        # The list endpoint reports merged_at, the single-PR endpoint merged.
-        merged = bool(pull) and bool(pull.get("merged") or pull.get("merged_at"))
-        already_merged = merged and pull["head"]["sha"] == commit
-        if pull and pull["state"] != "open" and not already_merged:
+        pull = app.reads.pull_for_branch(branch)
+        already_merged = bool(pull) and pull.merged and pull.head_sha == commit
+        if pull and pull.state != "open" and not already_merged:
             raise ContractError("PR for task branch is closed; escalate instead of reopening")
-        if not pull or pull["head"]["sha"] != commit:
+        if not pull or pull.head_sha != commit:
             with self._provider_write(task_id, token, "open_pr", commit):
                 app.push(task["workspace"], commit, branch)
+        number = pull.number if pull else None
         if not pull:
             body = ("Related to " + issue["identifier"] + "\n\nGoal: " + issue["goal"] + "\n\nAcceptance:\n"
                     + "".join("- " + c + "\n" for c in issue["acceptance_criteria"]) + "\nTask: " + task_id)
             with self._provider_write(task_id, token, "open_pr", commit):
-                pull = app.open_pull(branch, github_app.base_branch(task["policy"]), issue["goal"], body)
-        pull = app.pull(pull["number"])
-        if pull["head"]["sha"] != commit:
+                number = app.open_pull(branch, github_app.base_branch(task["policy"]), issue["goal"], body)["number"]
+        pull = app.reads.pull(number)
+        if pull.head_sha != commit:
             raise ContractError("PR head differs from output commit")
-        record = {"number": pull["number"], "url": pull["html_url"], "opened_by": pull["user"]["login"],
-                  "commit": commit}
+        record = {"number": pull.number, "url": pull.url, "opened_by": pull.author.login, "commit": commit}
         with self.store.transaction() as db:
             current = self._owned(db, task_id, token, "open_pr")
             if current["output_commit"] != commit:
@@ -581,12 +579,12 @@ class Manager:
         verification = task["verification"]
         if not verification or verification["verdict"] != "pass" or verification["reviewed_commit"] != commit:
             raise ContractError("Passing independent verification of the output commit required")
-        pull = app.pull(number)
-        if pull["head"]["sha"] != commit:
-            raise _HeadMoved(pull["head"]["sha"])
-        if (pull.get("base") or {}).get("ref") != github_app.base_branch(task["policy"]):
+        pull = app.reads.pull(number)
+        if pull.head_sha != commit:
+            raise _HeadMoved(pull.head_sha)
+        if pull.base_ref != github_app.base_branch(task["policy"]):
             raise ContractError("PR target branch moved; verify again")
-        if github.human_veto(github.latest_reviews(app.reviews(number))):
+        if app.reads.reviews(number).veto:
             raise ContractError("A human requested changes; escalate instead of merging")
         # Provider reads can outlast the lease even though the SQLite lock prevents takeover.
         self.store.authorize(db)
@@ -789,11 +787,11 @@ class Manager:
             return {"closed": True, "already": True}
         if record.get("left_to_person"):
             return dict(record["left_to_person"], closed=False, number=number)
-        pull = app.pull(number)
-        if pull.get("merged"):
+        pull = app.reads.pull(number)
+        if pull.merged:
             return self._record_merged(escalated_id, number)
-        head = self._pull_head(pull)
-        if record.get("close_attempted") and pull.get("state") != "closed":
+        head = pull.head_sha
+        if record.get("close_attempted") and pull.state != "closed":
             # A close may already have landed and been reopened by a person: never close again.
             return self._leave_to_person(escalated_id, number, head,
                                          "Escalated PR is open after an attempted close; a person decides")
@@ -804,12 +802,11 @@ class Manager:
         marker = "<!-- contract-master:" + escalated_id + ":followup-close -->"
         body = ("Superseded by follow-up " + record["followup_issue"] + ", merged in " + record["pr_url"]
                 + " (" + record["merged_commit"] + ").\n\n" + marker)
-        comments = app.issue_comments(number)
-        if not any(marker in (comment.get("body") or "") for comment in comments):
+        if not any(marker in body for body in app.reads.comments(number)):
             with self.store.transaction() as db:
                 self.store.authorize(db)
                 app.comment(number, body)
-        if pull["state"] == "open":
+        if pull.state == "open":
             with self.store.transaction() as db:
                 self.store.authorize(db)
                 escalated = Store.task(db, escalated_id)
@@ -819,14 +816,14 @@ class Manager:
                 self.store.authorize(db)
                 app.close_pull(number)
         # GitHub's close has no head condition: read the PR back and record only what it shows.
-        after = app.pull(number)
-        if after.get("merged"):
+        after = app.reads.pull(number)
+        if after.merged:
             return self._record_merged(escalated_id, number)
-        head = self._pull_head(after)
+        head = after.head_sha
         if head != expected:
             return self._leave_to_person(escalated_id, number, head,
                                          "Escalated PR head moved before the close; a person decides")
-        if after.get("state") != "closed":
+        if after.state != "closed":
             return self._leave_to_person(escalated_id, number, head,
                                          "Escalated PR is open again after the close; a person decides")
         with self.store.transaction() as db:
@@ -834,13 +831,6 @@ class Manager:
             escalated["followup_completion"]["pr_closed"] = True
             Store.save(db, escalated)
         return {"closed": True, "number": number}
-
-    @staticmethod
-    def _pull_head(pull):
-        head = (pull.get("head") or {}).get("sha")
-        if not head:
-            raise ContractError("Escalated PR head is unreadable")
-        return head
 
     def _record_merged(self, escalated_id, number):
         # A person merged it: nothing to close or comment. Record it so the closure is no longer pending.

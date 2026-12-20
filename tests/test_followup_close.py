@@ -11,11 +11,12 @@ from unittest import mock
 from contract_master import __main__ as cli
 from contract_master import brief as brief_module
 from contract_master import evidence
-from contract_master.contracts import ContractError, ROOT
+from contract_master.contracts import ContractError, ProviderError, ROOT
 from contract_master.outbox import BeforeSendError
 from contract_master.store import Store
 
 import test_followup_draft as followup_tests
+from contract_master import github
 from support import B, C, FakeApp, merged_get
 
 PR_URL = "https://github.com/example/repo/pull/8"
@@ -25,16 +26,20 @@ ESCALATED_URL = "https://github.com/example/repo/pull/7"
 class CloseApp:
     """In-memory GitHub for close_escalated_pr; records every call and write."""
     def __init__(self, head, state="open", merged=False, comments=()):
-        self.pull_record = {"number": 7, "state": state, "merged": merged, "head": {"sha": head}}
+        self.pull_record = {"number": 7, "state": state, "merged": merged, "head": {"sha": head},
+                            "base": {"ref": "main"}}
         self.comments = [{"body": body} for body in comments]
         self.calls, self.writes = [], []
+        self.reads = github.RepoReads("https://github.com/example/repo", self.get)
 
-    def pull(self, number):
-        self.calls.append(("pull", number))
+    def get(self, path):
+        if path.startswith("repos/example/repo/issues/7/comments?"):
+            self.calls.append(("issue_comments", 7))
+            return self.issue_comments(7)
+        self.calls.append(("pull", int(path.rsplit("/", 1)[1])))
         return dict(self.pull_record)
 
     def issue_comments(self, number):
-        self.calls.append(("issue_comments", number))
         return list(self.comments)
 
     def comment(self, number, body):
@@ -542,9 +547,9 @@ class CloseEscalatedPrTests(FollowupCloseFixture):
     def test_an_unreadable_head_is_refused_without_writes(self):
         self.close_ready()
         app = CloseApp(None)
-        with self.assertRaises(ContractError) as caught:
+        with self.assertRaises(ProviderError) as caught:
             self.manager.close_escalated_pr(self.followup_id, self.followup_token, app)
-        self.assertIn("Escalated PR head is unreadable", str(caught.exception))
+        self.assertIn("unreadable", str(caught.exception))
         self.assertEqual(app.writes, [])
         completion = self.manager.task(self.task_id)["followup_completion"]
         self.assertFalse(completion["pr_closed"])

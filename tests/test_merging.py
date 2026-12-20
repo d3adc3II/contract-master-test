@@ -26,9 +26,9 @@ class FakeDoubleTests(unittest.TestCase):
     def test_fake_pull_defaults_to_clean(self):
         app = FakeApp()
         app.pulls[1] = {"number": 1, "head": {"sha": B}}
-        self.assertEqual(app.pull(1)["mergeable_state"], "clean")
+        self.assertEqual(app.reads.pull(1).mergeable_state, "clean")
         app.pulls[1]["mergeable_state"] = "blocked"
-        self.assertEqual(app.pull(1)["mergeable_state"], "blocked")
+        self.assertEqual(app.reads.pull(1).mergeable_state, "blocked")
 
 
 IDENTITY = {"login": "codex-bot[bot]", "type": "Bot"}
@@ -40,8 +40,8 @@ class Hooks:
         self.calls, self.open = [], False
 
     def guard(self, pull):
-        self.calls.append(("guard", pull["head"]["sha"]))
-        if pull["head"]["sha"] != B:  # both real paths reset and raise on a moved head
+        self.calls.append(("guard", pull.head_sha))
+        if pull.head_sha != B:  # both real paths reset and raise on a moved head
             raise ContractError("PR head moved; verify again")
 
     @contextmanager

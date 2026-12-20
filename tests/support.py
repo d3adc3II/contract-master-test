@@ -3,7 +3,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from contract_master import context
+from contract_master import context, github
 from contract_master.manager import Manager
 from contract_master.outbox import BeforeSendError
 from contract_master.store import Store
@@ -165,13 +165,12 @@ class FakeApp:
         self.required = []  # required status-check contexts on the base branch
         self.texts = []  # (kind, text) sent to GitHub, kept apart from writes
         self.fail = {}
+        # Looked up per read, so a test can wrap `get` to act during a read.
+        self.reads = github.RepoReads("https://github.com/example/repo", lambda path: self.get(path))
 
     def _maybe_fail(self, name):
         if name in self.fail:
             raise self.fail.pop(name)
-
-    def find_pull(self, branch):
-        return next((p for p in self.pulls.values() if p["head"]["ref"] == branch), None)
 
     def push(self, workspace, commit, branch):
         self.writes.append(("push", commit, branch))
@@ -188,17 +187,6 @@ class FakeApp:
                               "sha": getattr(self, "pushed", None)}, "user": {"login": self.opener[0],
                               "type": self.opener[1]}, "base": {"ref": base}}
         return self.pulls[number]
-
-    def pull(self, number):
-        pull = dict(self.pulls[number])
-        pull.setdefault("mergeable_state", "clean")
-        return pull
-
-    def reviews(self, number):
-        return list(self.review_list)
-
-    def check_runs(self, commit):
-        return [r for r in self.runs if r["head_sha"] == commit]
 
     def create_check(self, commit, summary, author="antigravity"):
         self._maybe_fail("create_check")
@@ -222,20 +210,30 @@ class FakeApp:
         pull.update(merged=True, state="closed", merged_by={"login": self.login, "type": "Bot"}, merge_commit_sha=C)
 
     def get(self, path):
-        """The same GitHub read through `gh`: answers request paths from this App's state."""
+        """One GitHub read, through `gh` or the App token alike: answers request paths from this state."""
         route, _, query = path.partition("?")
         parts = route.split("/")[3:]  # after repos/<owner>/<name>
         first_page = "page=" not in query or query.endswith("page=1")
         if parts[0] == "pulls" and len(parts) == 2:
             pull = self.pulls[int(parts[1])]
-            return {"state": "open", "base": {"ref": "main"}, **pull, "number": int(parts[1])}
+            return {"state": "open", "base": {"ref": "main"}, "mergeable_state": "clean", **pull,
+                    "number": int(parts[1])}
+        if parts == ["pulls"]:
+            branch = query.split("head=", 1)[1].split("&", 1)[0].split(":", 1)[1]
+            return [self.get("repos/example/repo/pulls/" + str(number))
+                    for number, pull in sorted(self.pulls.items(), reverse=True)
+                    if pull["head"]["ref"] == branch] if first_page else []
+        if parts[0] == "issues" and parts[2:] == ["comments"]:
+            return []
         if parts[0] == "pulls" and parts[2:] == ["reviews"]:
             return list(self.review_list) if first_page else []
         if parts[0] == "issues":
             closer = self.pulls[int(parts[1])].get("closed_by")
             return {"closed_by": {"login": closer} if closer else None}
         if parts[0] == "commits" and parts[2:] == ["check-runs"]:
-            return {"check_runs": [r for r in self.runs if r["head_sha"] == parts[1]] if first_page else []}
+            name = query.split("check_name=", 1)[1].split("&", 1)[0] if "check_name=" in query else None
+            return {"check_runs": [r for r in self.runs if r["head_sha"] == parts[1]
+                                   and name in (None, r.get("name"))] if first_page else []}
         if parts[0] == "commits" and parts[2:] == ["status"]:
             return {"statuses": [s for s in self.statuses if s["sha"] == parts[1]] if first_page else []}
         if parts[:2] == ["rules", "branches"]:

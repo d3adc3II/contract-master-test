@@ -29,7 +29,7 @@ class Transport:
         self.calls.append((method, path, body, auth))
         if path.endswith("/access_tokens"):
             return {"token": self.token}
-        return {}
+        return [] if method == "GET" and "/comments" in path else {}
 
 
 def app(role="merge", transport=None):
@@ -63,8 +63,8 @@ class GitHubAppTests(unittest.TestCase):
         for role in ("pr", "merge"):
             transport = Transport()
             repo_app = app(role, transport)
-            repo_app.pull(3)
-            repo_app.pull(4)
+            repo_app.get("repos/example/repo/pulls/3")
+            repo_app.get("repos/example/repo/pulls/4")
             method, path, body, auth = transport.calls[0]
             installation = POLICY["github_apps"][role]["installation_id"]
             self.assertEqual((method, path), ("POST", "/app/installations/" + str(installation) + "/access_tokens"))
@@ -73,6 +73,16 @@ class GitHubAppTests(unittest.TestCase):
             self.assertEqual(len([c for c in transport.calls if c[1].endswith("/access_tokens")]), 1)
             self.assertEqual(transport.calls[1][3], "token ghs_secret")
         self.assertNotIn("checks", github_app.PERMISSIONS["pr"])
+
+    def test_reads_use_the_app_token_through_the_read_module(self):
+        transport = Transport()
+        repo_app = app("merge", transport)
+        self.assertEqual(repo_app.reads.name, "example/repo")
+        self.assertEqual(repo_app.reads.comments(7), [])
+        self.assertEqual(transport.calls[-1],
+                         ("GET", "/repos/example/repo/issues/7/comments?per_page=100&page=1", None, "token ghs_secret"))
+        for name in ("pull", "find_pull", "reviews", "check_runs", "issue_comments"):
+            self.assertFalse(hasattr(repo_app, name), name)
 
     def test_merge_and_approve_pin_the_exact_commit(self):
         transport = Transport()

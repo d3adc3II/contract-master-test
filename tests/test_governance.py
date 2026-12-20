@@ -1161,13 +1161,14 @@ class VerifyAndMergeTests(GovernanceFixture):
     def test_retarget_during_check_read_stops_before_provider_writes(self):
         self.verified()
         app = self.app()
-        original = app.check_runs
+        original = app.get
 
-        def retarget(commit):
-            app.pulls[1]["base"]["ref"] = "release"
-            return original(commit)
+        def retarget(path):
+            if "/check-runs" in path:
+                app.pulls[1]["base"]["ref"] = "release"
+            return original(path)
 
-        app.check_runs = retarget
+        app.get = retarget
         with self.assertRaises(ContractError):
             self.merge(app)
         self.assertEqual(app.writes, [])
@@ -1399,17 +1400,12 @@ class VerifyAndMergeTests(GovernanceFixture):
                         if name == trigger:
                             clock.now += 81 * 60
 
-                    def pull(self, number):
-                        self._jump("pull")
-                        return super().pull(number)
-
-                    def reviews(self, number):
-                        self._jump("reviews")
-                        return super().reviews(number)
-
-                    def check_runs(self, commit):
-                        self._jump("check_runs")
-                        return super().check_runs(commit)
+                    def get(self, path):
+                        route = path.split("?", 1)[0]
+                        self._jump("reviews" if route.endswith("/reviews") else
+                                   "check_runs" if route.endswith("/check-runs") else
+                                   "pull" if "/pulls/" in route else None)
+                        return super().get(path)
 
                 app = JumpingApp()
                 app.pulls[1] = copy.deepcopy(self.pull)

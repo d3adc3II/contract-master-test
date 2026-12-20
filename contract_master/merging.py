@@ -1,9 +1,10 @@
 """One merge routine for codex-merge and review-merge.
 
 The routine checks, approves and merges the exact verified head as the registered
-Codex App. Each path passes hooks for its own state:
+Codex App. PR, review and check-run reads use the App's token (`app.reads`); check status
+for the wait uses the owner's `reads`. Each path passes hooks for its own state:
 
-- guard(pull): path checks on an open PR (head, target branch, base); the hook
+- guard(pull): path checks on an open `github.Pull` (head, target branch, base); the hook
   records any reset and raises.
 - authorize(): context manager around one provider write; re-reads and rechecks.
 - intent(step), step(name, value): records progress.
@@ -32,20 +33,20 @@ def _stop(hooks, reason):
 
 def _read(app, hooks, number, head):
     """The open PR after its path guards, or None when it is already merged at the head."""
-    pull = app.pull(number)
-    if pull.get("merged") or pull.get("merged_at"):
-        if (pull.get("head") or {}).get("sha") != head:
+    pull = app.reads.pull(number)
+    if pull.merged:
+        if pull.head_sha != head:
             _stop(hooks, "PR merged at a head that was not verified")
         return None
     hooks.guard(pull)
     return pull
 
 
-def _latest_reviews(app, hooks, number):
-    latest = github.latest_reviews(app.reviews(number))
-    if github.human_veto(latest):
+def _reviews(app, hooks, number):
+    reviews = app.reads.reviews(number)
+    if reviews.veto:
         _stop(hooks, "A human requested changes")
-    return latest
+    return reviews
 
 
 def run(app, reads, hooks, *, number, head, identity, author, summary,
@@ -57,16 +58,15 @@ def run(app, reads, hooks, *, number, head, identity, author, summary,
     pull = _read(app, hooks, number, head)
     if pull is None:
         return {"outcome": "merged"}
-    if (pull["user"]["login"], pull["user"]["type"]) == (identity["login"], identity["type"]):
+    if pull.author == (identity["login"], identity["type"]):
         raise ContractError("The merge App cannot approve a PR it opened")
-    latest = _latest_reviews(app, hooks, number)
-    if not any(r.get("name") == github_app.CHECK_NAME and r["app"]["id"] == app.app_id
-               and r["head_sha"] == head and r["conclusion"] == "success" for r in app.check_runs(head)):
+    reviews = _reviews(app, hooks, number)
+    if not app.reads.check_passed(head, github_app.CHECK_NAME, app.app_id):
         hooks.intent("check")
         with hooks.authorize():
             app.create_check(head, summary, author=author)
     hooks.step("check", head)
-    if not github.approved_by(latest, identity, head):
+    if not reviews.approved_by(identity, head):
         hooks.intent("approve")
         with hooks.authorize():
             app.approve(number, head, github_app.verification_title(author) + " for " + head)
@@ -80,9 +80,9 @@ def _merge(app, reads, hooks, number, head, clock, sleep, deadline):
         pull = _read(app, hooks, number, head)
         if pull is None:
             return {"outcome": "merged"}
-        _latest_reviews(app, hooks, number)
-        state = pull.get("mergeable_state") or "unknown"
-        if pull.get("draft"):
+        _reviews(app, hooks, number)
+        state = pull.mergeable_state or "unknown"
+        if pull.draft:
             _stop(hooks, "PR is a draft")
         if state not in MERGEABLE + SETTLING:
             _stop(hooks, "PR is not mergeable (" + state + ")")
@@ -104,7 +104,7 @@ def _merge(app, reads, hooks, number, head, clock, sleep, deadline):
             continue
         if clock() >= deadline:
             checks = reads.checks(head)
-            required = reads.required_checks((pull.get("base") or {}).get("ref"))
+            required = reads.required_checks(pull.base_ref)
             failed = sorted(set(checks["failed"]) & set(required))
             if state == "blocked" and failed:
                 _stop(hooks, "Required check failed: " + ", ".join(failed))

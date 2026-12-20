@@ -212,6 +212,30 @@ class ChecksTests(unittest.TestCase):
                                               "repos/example/repo/branches/main": {"protected": False}}))
         self.assertEqual(reads.required_checks("main"), [])
 
+class AppReadTests(unittest.TestCase):
+    def test_pull_for_branch_is_the_newest_pr_from_that_branch(self):
+        path = "repos/example/repo/pulls?state=all&head=example:task/x&per_page=100&page=1"
+        reads = github.RepoReads(REPO, Paths({path: [pull_json(number=9), pull_json(number=7)]}))
+        self.assertEqual(reads.pull_for_branch("task/x").number, 9)
+        self.assertIsNone(github.RepoReads(REPO, Paths({path: []})).pull_for_branch("task/x"))
+
+    def test_comments_are_their_bodies_across_pages(self):
+        replies = [{"body": "note " + str(n)} for n in range(120)] + [{"body": None}]
+        get = Paths({"repos/example/repo/issues/7/comments?per_page=100&page=1": pages(replies),
+                     "repos/example/repo/issues/7/comments?per_page=100&page=2": pages(replies)})
+        bodies = github.RepoReads(REPO, get).comments(7)
+        self.assertEqual((len(bodies), bodies[0], bodies[-1]), (121, "note 0", ""))
+
+    def test_check_passed_needs_this_name_this_app_this_commit_and_success(self):
+        mine = {"name": "codex-verification", "app": {"id": 7}, "head_sha": B, "conclusion": "success"}
+        cases = ((mine, True), (dict(mine, app={"id": 8}), False), (dict(mine, head_sha=A), False),
+                 (dict(mine, conclusion="failure"), False), (dict(mine, name="other"), False))
+        path = "repos/example/repo/commits/" + B + "/check-runs?check_name=codex-verification&per_page=100&page=1"
+        for run_, passed in cases:
+            with self.subTest(run=run_):
+                reads = github.RepoReads(REPO, Paths({path: {"check_runs": [run_]}}))
+                self.assertIs(reads.check_passed(B, "codex-verification", 7), passed)
+
 
 if __name__ == "__main__":
     unittest.main()
