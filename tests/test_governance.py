@@ -1041,6 +1041,30 @@ class BindingTests(GovernanceFixture):
                 self.assertEqual(self.gov.get(record["key"]), record)
 
 
+class PhaseChangeTests(GovernanceFixture):
+    """Phase changes of a governance record (docs/plans/governance-record-fence.md)."""
+
+    def owner_merge(self):
+        return self.intake(pull=dict(copy.deepcopy(self.pull), labels=[{"name": "owner-merge"}]))
+
+    def test_an_open_review_becomes_ineligible_when_the_owner_takes_the_pr(self):
+        self.assertEqual(self.intake()["phase"], "verifying")
+        self.assertEqual(self.owner_merge()["phase"], "ineligible")
+
+    def test_a_review_with_requested_changes_becomes_ineligible_when_the_owner_takes_the_pr(self):
+        self.assertEqual(self.verified("changes")["phase"], "changes_requested")
+        self.assertEqual(self.owner_merge()["phase"], "ineligible")
+
+    def test_a_pass_after_requested_changes_awaits_merge(self):
+        record = self.verified("changes")
+        self.assertEqual(self.gov.verify(self.lease, KEY, self.evidence(record))["phase"], "awaiting_merge")
+
+    def test_a_reopened_pr_can_be_ineligible(self):
+        self.intake()
+        self.assertEqual(self.intake(pull=dict(copy.deepcopy(self.pull), state="closed"))["phase"], "closed")
+        self.assertEqual(self.owner_merge()["phase"], "ineligible")
+
+
 class VerifyAndMergeTests(GovernanceFixture):
     def test_verify_rejects_stale_head_missing_criterion_and_wrong_commit(self):
         record = self.intake()
