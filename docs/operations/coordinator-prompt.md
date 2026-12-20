@@ -43,7 +43,7 @@ Hold the lease for the whole turn: claimed, preflight's or `turn-start`'s; if re
 stop and report.
 
 Aim to run `turn-renew <lease>` after 45 minutes without a committed leased write
-or successful renewal, even during read-only work. Count from its start at first.
+or successful renewal, even during read-only work. Count from `turn-start` or `turn-claim` at first.
 Renew before a step that could reach expiry; split or defer any step that could
 outlast a fresh 60-minute lease. On the first turn after merge, close out before
 a third standalone renewal is needed and report remaining work.
