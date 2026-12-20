@@ -157,11 +157,11 @@ class GovernanceReuseTests(GovernanceFixture):
 
     def refused(self, evidence, given):
         with self.assertRaises(ContractError):
-            self.gov.confirm(self.lease, KEY, evidence, trees=given)
+            self.gov.confirm(KEY, evidence, trees=given)
         self.assertEqual(self.gov.get(KEY)["phase"], "merged")
 
     def test_matching_trees_reuse_the_verification_checks(self):
-        done = self.gov.confirm(self.lease, KEY, self.reused(), trees=self.given())
+        done = self.gov.confirm(KEY, self.reused(), trees=self.given())
         self.assertEqual(done["phase"], "done")
         self.assertEqual(done["completion"]["checks_reused"], self.given())
 
@@ -175,7 +175,7 @@ class GovernanceReuseTests(GovernanceFixture):
         self.refused(altered, self.given())
 
     def test_checks_on_the_merged_commit_still_complete(self):
-        done = self.gov.confirm(self.lease, KEY, self.completion(), trees=self.given(same=False))
+        done = self.gov.confirm(KEY, self.completion(), trees=self.given(same=False))
         self.assertEqual(done["phase"], "done")
         self.assertNotIn("checks_reused", done["completion"])
 

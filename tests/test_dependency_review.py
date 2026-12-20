@@ -48,7 +48,7 @@ class DependencyFixture(GovernanceFixture):
 
     def merge(self, app, base=B):
         from support import FakeReader
-        return self.gov.merge(self.lease, KEY, app, FakeReader(app), lambda: base)
+        return self.gov.merge(KEY, app, FakeReader(app), lambda: base)
 
 
 class EligibilityTests(DependencyFixture):
@@ -183,7 +183,7 @@ class LifecycleTests(DependencyFixture):
         rescanned = self.intake()  # same head and base
         self.assertEqual((rescanned["phase"], sorted(rescanned["checks"])), ("verifying", ["other", "unit"]))
         self.assertIn("other", " ".join(rescanned["criteria"]))
-        self.gov.verify(self.lease, KEY, self.evidence(rescanned))
+        self.gov.verify(KEY, self.evidence(rescanned))
         self.assertEqual(self.merge(app)["phase"], "merged")
 
     def test_narrowed_paths_withdraw_the_approval_for_good(self):
@@ -195,7 +195,7 @@ class LifecycleTests(DependencyFixture):
 
     def test_policy_change_after_a_merge_attempt_reads_the_merge_back(self):
         self.verified()
-        self.gov._intent(self.lease, KEY, A, "merge")
+        self.gov._intent(KEY, A, "merge")
         self.block["checks"].append("other")
         app = self.merged_on_github()
         merged = self.merge(app)
@@ -204,7 +204,7 @@ class LifecycleTests(DependencyFixture):
 
     def test_policy_change_after_a_merge_attempt_without_a_merge_writes_nothing(self):
         self.verified()
-        self.gov._intent(self.lease, KEY, A, "merge")
+        self.gov._intent(KEY, A, "merge")
         self.block["checks"].append("other")
         app = self.app()
         with self.assertRaisesRegex(ContractError, "policy changed"):
@@ -222,7 +222,7 @@ class LifecycleTests(DependencyFixture):
         app = self.merged_on_github()
         self.block["enabled"] = False
         from support import FakeReader
-        record = self.gov.recover(self.lease, KEY, FakeReader(app))
+        record = self.gov.recover(KEY, FakeReader(app))
         self.assertEqual((record["phase"], record["merge_receipt"]["accepted_commit"]), ("merged", A))
         self.assertEqual(app.writes, [("merge", 1, A)], "recovery only reads")
 
@@ -230,7 +230,7 @@ class LifecycleTests(DependencyFixture):
         self.verified()
         from support import FakeReader
         with self.assertRaises(ContractError):
-            self.gov.recover(self.lease, KEY, FakeReader(self.app()))
+            self.gov.recover(KEY, FakeReader(self.app()))
         self.assertEqual(self.gov.get(KEY)["phase"], "awaiting_merge")
 
     def test_live_merge_needs_a_registry_checkout_at_the_governance_tip(self):
@@ -300,7 +300,7 @@ class ScanTests(DependencyFixture):
         self.api = ScanAPI(self)
 
     def scan(self, checkout=B):
-        return governance.scan(self.gov, governance.GitHubReader(api=self.api), self.registry, self.lease,
+        return governance.scan(self.gov, governance.GitHubReader(api=self.api), self.registry,
                                lambda tip: tip == checkout)["records"]
 
     def test_product_repository_is_bound_to_its_own_tip(self):
@@ -336,7 +336,7 @@ class ScanTests(DependencyFixture):
 
     def test_turning_the_block_off_withdraws_unmerged_approvals(self):
         self.scan()
-        self.gov.verify(self.lease, KEY, self.evidence(self.gov.get(KEY)))
+        self.gov.verify(KEY, self.evidence(self.gov.get(KEY)))
         self.block["enabled"] = False
         self.api.calls.clear()
         self.scan()
@@ -350,7 +350,7 @@ class ScanTests(DependencyFixture):
 
     def test_a_stale_checkout_withdraws_nothing(self):
         self.scan()
-        self.gov.verify(self.lease, KEY, self.evidence(self.gov.get(KEY)))
+        self.gov.verify(KEY, self.evidence(self.gov.get(KEY)))
         self.block["enabled"] = False
         with self.assertRaisesRegex(ContractError, "not the base branch tip"):
             self.scan(checkout=A)
@@ -358,8 +358,8 @@ class ScanTests(DependencyFixture):
 
     def test_a_record_whose_merge_may_have_happened_waits_for_recovery(self):
         self.scan()
-        record = self.gov.verify(self.lease, KEY, self.evidence(self.gov.get(KEY)))
-        self.gov._intent(self.lease, KEY, record["head_sha"], "merge")
+        record = self.gov.verify(KEY, self.evidence(self.gov.get(KEY)))
+        self.gov._intent(KEY, record["head_sha"], "merge")
         self.block["enabled"] = False
         self.scan()
         self.assertEqual(self.gov.get(KEY)["phase"], "awaiting_merge")

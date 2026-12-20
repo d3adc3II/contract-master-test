@@ -142,11 +142,11 @@ class GovernanceFixture(unittest.TestCase):
         self.clock = Clock()
         self.registry = registry()
         self.lease = TurnLease(self.store, self.clock).start()["lease"]
-        self.gov = governance.Governance(self.store, self.registry, self.clock)
+        self.gov = governance.Governance(self.store, self.registry, self.clock, lease=self.lease)
         self.pull = pull()
 
     def intake(self, **overrides):
-        arguments = {"lease": self.lease, "repo_id": "example/repo", "pull": copy.deepcopy(self.pull),
+        arguments = {"repo_id": "example/repo", "pull": copy.deepcopy(self.pull),
                      "files": ["docs/knowledge/note.md"], "base_sha": B}
         arguments.update(overrides)
         return self.gov.intake(**arguments)
@@ -165,7 +165,7 @@ class GovernanceFixture(unittest.TestCase):
 
     def verified(self, verdict="pass"):
         record = self.intake()
-        return self.gov.verify(self.lease, record["key"], self.evidence(record, verdict))
+        return self.gov.verify(record["key"], self.evidence(record, verdict))
 
     def app(self):
         app = FakeApp(login="codex-bot[bot]", app_id=7)
@@ -173,7 +173,7 @@ class GovernanceFixture(unittest.TestCase):
         return app
 
     def merge(self, app, base=B):
-        return self.gov.merge(self.lease, KEY, app, FakeReader(app),
+        return self.gov.merge(KEY, app, FakeReader(app),
                               lambda: app.pulls[1]["base"].get("sha", base))
 
     def waiting_merge(self, app, base=B, on_sleep=None):
@@ -185,7 +185,7 @@ class GovernanceFixture(unittest.TestCase):
             if on_sleep:
                 on_sleep(clock["sleeps"])
 
-        return self.gov.merge(self.lease, KEY, app, FakeReader(app),
+        return self.gov.merge(KEY, app, FakeReader(app),
                               lambda: app.pulls[1]["base"].get("sha", base),
                               clock=lambda: clock["now"], sleep=sleep)
 
@@ -235,7 +235,7 @@ class IntakeTests(GovernanceFixture):
     def test_merged_after_awaiting_merge_keeps_resumable_record(self):
         self.verified()
         record = self.gov.get(KEY)
-        self.gov._step(self.lease, KEY, record["head_sha"], "check", "posted")
+        self.gov._step(KEY, record["head_sha"], "check", "posted")
         record = self.gov.get(KEY)
         self.assertEqual(record["phase"], "awaiting_merge")
         self.assertTrue(record["merge_steps"])
@@ -248,7 +248,7 @@ class IntakeTests(GovernanceFixture):
     def test_closed_unmerged_keeps_evidence(self):
         self.verified()
         record = self.gov.get(KEY)
-        self.gov._step(self.lease, KEY, record["head_sha"], "check", "posted")
+        self.gov._step(KEY, record["head_sha"], "check", "posted")
         record = self.gov.get(KEY)
         self.assertTrue(record["merge_steps"])
         closed = self.intake(pull=pull(state="closed"))
@@ -296,7 +296,7 @@ class IntakeTests(GovernanceFixture):
         record = self.verified("changes")
         second = self.evidence(record, "changes")
         second["corrections"] = ["Also correct the onboarding example"]
-        escalated = self.gov.verify(self.lease, KEY, second)
+        escalated = self.gov.verify(KEY, second)
         self.assertEqual(escalated["phase"], "escalated")
         before = len(escalated["history"])
         observed = self.intake(base_sha=C)
@@ -308,7 +308,7 @@ class IntakeTests(GovernanceFixture):
         record = self.verified("changes")
         second = self.evidence(record, "changes")
         second["corrections"] = ["Also correct the onboarding example"]
-        escalated = self.gov.verify(self.lease, KEY, second)
+        escalated = self.gov.verify(KEY, second)
         self.clock.now += 1
         closed = self.intake(pull=pull(state="closed", merged=True,
                                        merged_at="2026-11-25T00:00:00Z"), base_sha=C)
@@ -347,9 +347,9 @@ class IntakeTests(GovernanceFixture):
         self.assertEqual(self.gov.list(), [])
         blocked = copy.deepcopy(self.registry)
         blocked["repositories"]["example/repo"]["governance_review"]["enabled"] = False
-        disabled = governance.Governance(self.store, blocked, self.clock)
+        disabled = governance.Governance(self.store, blocked, self.clock, lease=self.lease)
         with self.assertRaises(ContractError):
-            disabled.intake(self.lease, "example/repo", copy.deepcopy(self.pull),
+            disabled.intake("example/repo", copy.deepcopy(self.pull),
                             ["docs/knowledge/note.md"], B)
         self.assertEqual(self.gov.list(), [])
 
@@ -477,7 +477,7 @@ class ContractMasterAllowedPathsTests(GovernanceFixture):
         self.allowed = list(entry["allowed_paths"])
         self.registry["repositories"]["example/repo"]["governance_review"]["allowed_paths"] = (
             self.allowed)
-        self.gov = governance.Governance(self.store, self.registry, self.clock)
+        self.gov = governance.Governance(self.store, self.registry, self.clock, lease=self.lease)
 
     def test_registry_allows_exactly_the_low_risk_paths(self):
         self.assertEqual(sorted(self.allowed), self.EXPECTED_ALLOWED_PATHS)
@@ -528,14 +528,14 @@ class MergeBaseTests(GovernanceFixture):
         self.head = copy.deepcopy(self.merge_base)
         self.head["repositories"]["d3-corp/corp-integrated-dashboard"]["allowed_scope"] = [
             "README.md", "docs", "src", "server", "package.json", "package-lock.json"]
-        self.gov = governance.Governance(self.store, self.trusted, self.clock)
+        self.gov = governance.Governance(self.store, self.trusted, self.clock, lease=self.lease)
         self.pull = pull(author=("d3adc3II", "User"))
         self.files = ["config/registry.json", "docs/onboarding/repositories.md"]
 
     def intake(self, trusted=None):
-        engine = (governance.Governance(self.store, trusted, self.clock)
+        engine = (governance.Governance(self.store, trusted, self.clock, lease=self.lease)
                   if trusted is not None else self.gov)
-        return engine.intake(self.lease, "example/repo", copy.deepcopy(self.pull), self.files, B,
+        return engine.intake("example/repo", copy.deepcopy(self.pull), self.files, B,
                              head_registry=self.head, merge_base_registry=self.merge_base,
                              merge_base_sha=MB)
 
@@ -646,7 +646,7 @@ class ScanTests(GovernanceFixture):
     def setUp(self):
         super().setUp()
         self.registry = scan_registry()
-        self.gov = governance.Governance(self.store, self.registry, self.clock)
+        self.gov = governance.Governance(self.store, self.registry, self.clock, lease=self.lease)
         head = copy.deepcopy(self.registry)
         head["repositories"]["d3-corp/corp-integrated-dashboard"]["allowed_scope"] = [
             "README.md", "docs", "src", "server", "package.json", "package-lock.json"]
@@ -683,7 +683,7 @@ class ScanTests(GovernanceFixture):
 
     def test_scan_reads_rest_shaped_files_and_isolates_failures(self):
         reader = governance.GitHubReader(api=ScanAPI(self.pulls, self.files, self.contents, B, MB))
-        result = governance.scan(self.gov, reader, self.registry, self.lease, lambda tip: True)
+        result = governance.scan(self.gov, reader, self.registry, lambda tip: True)
         records = {record["key"]: record for record in self.gov.list()}
         first = records["example/repo#1"]
         self.assertEqual(first["phase"], "verifying")
@@ -712,7 +712,7 @@ class ScanTests(GovernanceFixture):
                     "phase": "ineligible", "closed_at": 1.0, "history": [], "files": []})))
         api = ScanAPI({}, {}, {}, B, MB)
         reader = governance.GitHubReader(api=api)
-        governance.scan(self.gov, reader, self.registry, self.lease, lambda tip: True)
+        governance.scan(self.gov, reader, self.registry, lambda tip: True)
         self.assertFalse(any("/pulls/1" in path or "/pulls/2" in path for path in api.calls))
 
     def test_scan_stops_reading_escalated_record_once_its_pr_is_closed(self):
@@ -726,14 +726,14 @@ class ScanTests(GovernanceFixture):
         self.pulls[1].update(state="closed", merged=True, merged_at="2026-11-25T00:00:00Z")
         api = ScanAPI({1: self.pulls[1]}, self.files, self.contents, B, MB)
         reader = governance.GitHubReader(api=api)
-        governance.scan(self.gov, reader, self.registry, self.lease, lambda tip: True)
+        governance.scan(self.gov, reader, self.registry, lambda tip: True)
         record = self.gov.get("example/repo#1")
         self.assertEqual(record["phase"], "escalated")
         self.assertEqual(record["closed_state"], "merged")
         self.assertEqual(record["history"], [{"head_sha": A, "base_sha": A, "at": 1.0}])
         self.assertEqual(record["base_sha"], A)
         api.calls.clear()
-        governance.scan(self.gov, reader, self.registry, self.lease, lambda tip: True)
+        governance.scan(self.gov, reader, self.registry, lambda tip: True)
         self.assertFalse(any("/pulls/1" in path for path in api.calls))
 
     def test_scan_ignores_closed_pulls_without_records(self):
@@ -741,7 +741,7 @@ class ScanTests(GovernanceFixture):
                              merged_at="2026-11-01T00:00:00Z")
         api = ScanAPI(self.pulls, self.files, self.contents, B, MB)
         reader = governance.GitHubReader(api=api)
-        governance.scan(self.gov, reader, self.registry, self.lease, lambda tip: True)
+        governance.scan(self.gov, reader, self.registry, lambda tip: True)
         self.assertIsNone(self.gov.get("example/repo#1"))
 
     def test_reopened_closed_pr_is_reevaluated(self):
@@ -749,13 +749,13 @@ class ScanTests(GovernanceFixture):
         self.files[1] = [{"filename": "config/registry.json"},
                          {"filename": "docs/onboarding/repositories.md"}]
         reader = governance.GitHubReader(api=ScanAPI(self.pulls, self.files, self.contents, B, MB))
-        governance.scan(self.gov, reader, self.registry, self.lease, lambda tip: True)
+        governance.scan(self.gov, reader, self.registry, lambda tip: True)
         self.assertEqual(self.gov.get("example/repo#1")["phase"], "verifying")
         self.pulls[1].update(state="closed", merged=True, merged_at="2026-11-01T00:00:00Z")
-        governance.scan(self.gov, reader, self.registry, self.lease, lambda tip: True)
+        governance.scan(self.gov, reader, self.registry, lambda tip: True)
         self.assertEqual(self.gov.get("example/repo#1")["phase"], "closed")
         self.pulls[1].update(state="open", merged=False, merged_at=None)
-        governance.scan(self.gov, reader, self.registry, self.lease, lambda tip: True)
+        governance.scan(self.gov, reader, self.registry, lambda tip: True)
         self.assertEqual(self.gov.get("example/repo#1")["phase"], "verifying")
 
 
@@ -787,7 +787,7 @@ class GapTests(GovernanceFixture):
 
     def gaps(self, api):
         reader = governance.GitHubReader(api=api)
-        return governance.gaps(self.gov, reader, self.registry, self.lease, self.head)
+        return governance.gaps(self.gov, reader, self.registry, self.head)
 
     def stored(self, repo):
         with self.store.transaction(write=False) as db:
@@ -890,7 +890,7 @@ class GapTests(GovernanceFixture):
         broken = copy.deepcopy(self.registry)
         broken["repositories"]["example/repo"]["governance_review"] = {"enabled": True}
         reader = governance.GitHubReader(api=GapAPI(self.head, self.head, [], {}))
-        result = governance.gaps(self.gov, reader, broken, self.lease, self.head)
+        result = governance.gaps(self.gov, reader, broken, self.head)
         self.assertIn("error", result["gaps"][0])
         stored = self.stored("example/repo")
         self.assertFalse(stored["current"])
@@ -903,7 +903,7 @@ class GapTests(GovernanceFixture):
         registry["repositories"]["example/other"]["url"] = "https://github.com/example/other"
         api = GapAPI(self.head, self.head, [], {})
         reader = governance.GitHubReader(api=api)
-        result = governance.gaps(self.gov, reader, registry, self.lease, self.head)
+        result = governance.gaps(self.gov, reader, registry, self.head)
         self.assertEqual([item["repo"] for item in result["gaps"]],
                          ["example/repo", "example/other"])
         self.assertTrue(self.stored("example/other")["current"])
@@ -951,32 +951,32 @@ class RefreshTests(GovernanceFixture):
         commit = self.advance_remote("merged.txt")
         self.record(commit)
         (self.clone / "untracked.txt").write_text("keep\n")
-        result = self.gov.refresh(self.lease, self.clone, "main", governance.git_run)
+        result = self.gov.refresh(self.clone, "main", governance.git_run)
         self.assertEqual(result, {"refreshed": True, "commit": commit})
         self.assertEqual(self.git(self.clone, "rev-parse", "HEAD").strip(), commit)
         self.assertTrue((self.clone / "untracked.txt").exists())
 
     def test_no_op_when_base_is_current(self):
-        result = self.gov.refresh(self.lease, self.clone, "main", governance.git_run)
+        result = self.gov.refresh(self.clone, "main", governance.git_run)
         self.assertEqual(result, {"refreshed": False})
 
     def test_refuses_unrecorded_remote_commit(self):
         self.advance_remote("unrecorded.txt")
         with self.assertRaises(ContractError) as caught:
-            self.gov.refresh(self.lease, self.clone, "main", governance.git_run)
+            self.gov.refresh(self.clone, "main", governance.git_run)
         self.assertIn("outside the governance path", str(caught.exception))
         self.assertEqual(self.git(self.clone, "rev-parse", "HEAD").strip(), self.base)
 
     def test_refuses_dirty_tracked_file(self):
         (self.clone / "a.txt").write_text("dirty\n")
         with self.assertRaises(ContractError):
-            self.gov.refresh(self.lease, self.clone, "main", governance.git_run)
+            self.gov.refresh(self.clone, "main", governance.git_run)
         self.assertEqual(self.git(self.clone, "rev-parse", "HEAD").strip(), self.base)
 
     def test_refuses_wrong_branch(self):
         self.git(self.clone, "checkout", "-q", "-b", "topic")
         with self.assertRaises(ContractError):
-            self.gov.refresh(self.lease, self.clone, "main", governance.git_run)
+            self.gov.refresh(self.clone, "main", governance.git_run)
 
 
 class BindingTests(GovernanceFixture):
@@ -1028,7 +1028,8 @@ class BindingTests(GovernanceFixture):
                 record = self.intake()
                 if case == "different":
                     with self.assertRaises(ContractError):
-                        self.intake(lease="bogus")
+                        self.gov = governance.Governance(self.store, self.registry, self.clock, lease="bogus")
+                        self.intake()
                 elif case == "expired":
                     self.clock.now += 81 * 60
                     with self.assertRaises(ContractError):
@@ -1041,20 +1042,96 @@ class BindingTests(GovernanceFixture):
                 self.assertEqual(self.gov.get(record["key"]), record)
 
 
+class LeaseFenceTests(GovernanceFixture):
+    """The store checks the lease on every governance write (docs/plans/governance-record-fence.md)."""
+
+    def test_without_a_lease_it_reads_but_cannot_write(self):
+        record = self.intake()
+        reader = governance.Governance(self.store, self.registry, self.clock)
+        self.assertEqual(reader.get(KEY), record)
+        self.assertEqual(reader.list(), [record])
+        with self.assertRaisesRegex(ContractError, "lease"):
+            reader.withdraw(KEY, record["head_sha"], "no lease")
+        self.assertEqual(self.gov.get(KEY), record)
+
+    def test_any_write_transaction_is_fenced_without_its_own_check(self):
+        self.intake()
+        reader = governance.Governance(self.store, self.registry, self.clock)
+        with self.assertRaisesRegex(ContractError, "lease"):
+            with reader.store.transaction() as db:
+                db.execute("DELETE FROM pr_reviews")
+        self.assertEqual(len(self.gov.list()), 1)
+
+    def test_the_callers_store_stays_unfenced(self):
+        # preflight ends its lease through this store, even when the lease has expired.
+        self.assertIsNone(self.store.authorize)
+        self.clock.now += 81 * 60
+        self.assertEqual(TurnLease(self.store, self.clock).end(self.lease), {"released": True})
+
+    def test_reads_do_not_wait_for_a_writer(self):
+        record = self.intake()
+        with self.store.transaction():
+            self.assertEqual(self.gov.get(KEY), record)
+            self.assertEqual(self.gov.list(), [record])
+
+
+class PhaseChangeTests(GovernanceFixture):
+    """Phase changes of a governance record (docs/plans/governance-record-fence.md)."""
+
+    def owner_merge(self):
+        return self.intake(pull=dict(copy.deepcopy(self.pull), labels=[{"name": "owner-merge"}]))
+
+    def test_an_open_review_becomes_ineligible_when_the_owner_takes_the_pr(self):
+        self.assertEqual(self.intake()["phase"], "verifying")
+        self.assertEqual(self.owner_merge()["phase"], "ineligible")
+
+    def test_a_review_with_requested_changes_becomes_ineligible_when_the_owner_takes_the_pr(self):
+        self.assertEqual(self.verified("changes")["phase"], "changes_requested")
+        self.assertEqual(self.owner_merge()["phase"], "ineligible")
+
+    def test_a_pass_after_requested_changes_awaits_merge(self):
+        record = self.verified("changes")
+        self.assertEqual(self.gov.verify(KEY, self.evidence(record))["phase"], "awaiting_merge")
+
+    def test_an_illegal_change_is_refused_and_saves_nothing(self):
+        def escalated():
+            self.verified("changes")
+            return self.gov.verify(KEY, dict(self.evidence(self.gov.get(KEY), "changes"),
+                                             corrections=["Still wrong"]))
+
+        def merged():
+            self.verified()
+            return self.merge(self.app())
+
+        for phase, reach in (("escalated", escalated), ("merged", merged)):
+            with self.subTest(phase=phase):
+                self.setUp()
+                record = reach()
+                self.assertEqual(record["phase"], phase)
+                with self.assertRaisesRegex(ContractError, "Illegal governance phase change: " + phase):
+                    self.gov.withdraw(KEY, record["head_sha"], "too late")
+                self.assertEqual(self.gov.get(KEY), record)
+
+    def test_a_reopened_pr_can_be_ineligible(self):
+        self.intake()
+        self.assertEqual(self.intake(pull=dict(copy.deepcopy(self.pull), state="closed"))["phase"], "closed")
+        self.assertEqual(self.owner_merge()["phase"], "ineligible")
+
+
 class VerifyAndMergeTests(GovernanceFixture):
     def test_verify_rejects_stale_head_missing_criterion_and_wrong_commit(self):
         record = self.intake()
         good = self.evidence(record)
         with self.assertRaises(ContractError):
-            self.gov.verify(self.lease, KEY, dict(good, head_sha=C))
+            self.gov.verify(KEY, dict(good, head_sha=C))
         missing = copy.deepcopy(good)
         missing["acceptance_evidence"] = missing["acceptance_evidence"][1:]
         with self.assertRaises(ContractError):
-            self.gov.verify(self.lease, KEY, missing)
+            self.gov.verify(KEY, missing)
         wrong = copy.deepcopy(good)
         wrong["checks"][0]["commit"] = C
         with self.assertRaises(ContractError):
-            self.gov.verify(self.lease, KEY, wrong)
+            self.gov.verify(KEY, wrong)
         self.assertEqual(self.gov.get(KEY)["phase"], "verifying")
 
     def test_second_changes_verdict_escalates(self):
@@ -1063,7 +1140,7 @@ class VerifyAndMergeTests(GovernanceFixture):
         self.assertEqual(record["changes_verdicts"], 1)
         second = self.evidence(record, "changes")
         second["corrections"] = ["Also correct the onboarding example"]
-        record = self.gov.verify(self.lease, KEY, second)
+        record = self.gov.verify(KEY, second)
         self.assertEqual(record["phase"], "escalated")
         self.assertEqual(record["changes_verdicts"], 2)
 
@@ -1073,8 +1150,8 @@ class VerifyAndMergeTests(GovernanceFixture):
                 self.setUp()
                 record = self.intake()
                 report = self.evidence(record, verdict)
-                accepted = self.gov.verify(self.lease, KEY, report)
-                replayed = self.gov.verify(self.lease, KEY, copy.deepcopy(report))
+                accepted = self.gov.verify(KEY, report)
+                replayed = self.gov.verify(KEY, copy.deepcopy(report))
                 self.assertEqual(replayed, accepted)
                 self.assertEqual(self.gov.get(KEY), accepted)
 
@@ -1154,7 +1231,7 @@ class VerifyAndMergeTests(GovernanceFixture):
 
         reader = FlakyReader()
         with self.assertRaises(ProviderError):
-            self.gov.merge(self.lease, KEY, app, reader, lambda: B)
+            self.gov.merge(KEY, app, reader, lambda: B)
         self.assertEqual(self.gov.get(KEY)["phase"], "awaiting_merge")
         self.assertEqual(len([write for write in app.writes if write[0] == "check"]), 1)
         self.assertEqual(len([write for write in app.writes if write[0] == "approve"]), 1)
@@ -1162,7 +1239,7 @@ class VerifyAndMergeTests(GovernanceFixture):
         unchanged = self.intake(pull=pull(state="closed", merged=True,
                                          merged_at="2026-11-01T00:00:00Z"))
         self.assertEqual(unchanged["phase"], "awaiting_merge")
-        merged = self.gov.merge(self.lease, KEY, app, reader, lambda: C)
+        merged = self.gov.merge(KEY, app, reader, lambda: C)
         self.assertEqual(merged["phase"], "merged")
         self.assertIsNotNone(merged["merge_receipt"])
         self.assertEqual(len([write for write in app.writes if write[0] == "check"]), 1)
@@ -1181,11 +1258,11 @@ class VerifyAndMergeTests(GovernanceFixture):
         app = ClockJumpApp(login="codex-bot[bot]", app_id=7)
         app.pulls[1] = copy.deepcopy(self.pull)
         with self.assertRaises(ContractError):
-            self.gov.merge(self.lease, KEY, app, FakeReader(app), lambda: B)
+            self.gov.merge(KEY, app, FakeReader(app), lambda: B)
         self.assertEqual(self.gov.get(KEY)["phase"], "awaiting_merge")
         self.assertEqual(len([write for write in app.writes if write[0] == "merge"]), 1)
         TurnLease(self.store, self.clock).renew(self.lease, 60)
-        merged = self.gov.merge(self.lease, KEY, app, FakeReader(app), lambda: C)
+        merged = self.gov.merge(KEY, app, FakeReader(app), lambda: C)
         self.assertEqual(merged["phase"], "merged")
         self.assertEqual(len([write for write in app.writes if write[0] == "check"]), 1)
         self.assertEqual(len([write for write in app.writes if write[0] == "approve"]), 1)
@@ -1356,8 +1433,8 @@ class VerifyAndMergeTests(GovernanceFixture):
         store, clock = self.store, self.clock
         original = self.gov._step
 
-        def takeover(lease, key, head, step, value):
-            original(lease, key, head, step, value)
+        def takeover(key, head, step, value):
+            original(key, head, step, value)
             if step == "approved":
                 with store.transaction() as db:
                     db.execute("INSERT OR REPLACE INTO turn_lease VALUES(1,?,?)",
@@ -1377,14 +1454,14 @@ class VerifyAndMergeTests(GovernanceFixture):
         moved = self.intake(pull=pull(head=C))
         self.assertEqual(moved["phase"], "verifying")
         self.assertEqual(moved["changes_verdicts"], 1)
-        record = self.gov.verify(self.lease, KEY, self.evidence(moved, "changes"))
+        record = self.gov.verify(KEY, self.evidence(moved, "changes"))
         self.assertEqual(record["phase"], "escalated")
         self.assertEqual(record["changes_verdicts"], 2)
 
     def test_escalation_is_sticky_and_blocks_verify_and_merge(self):
         record = self.verified("changes")
         moved = self.intake(pull=pull(head=C))
-        record = self.gov.verify(self.lease, KEY, self.evidence(moved, "changes"))
+        record = self.gov.verify(KEY, self.evidence(moved, "changes"))
         self.assertEqual(record["phase"], "escalated")
         later = self.intake(pull=pull(head="e" * 40))
         self.assertEqual(later["phase"], "escalated")
@@ -1395,7 +1472,7 @@ class VerifyAndMergeTests(GovernanceFixture):
         evidence = self.evidence(later, "pass")
         evidence["head_sha"] = "e" * 40
         with self.assertRaises(ContractError):
-            self.gov.verify(self.lease, KEY, evidence)
+            self.gov.verify(KEY, evidence)
         app = self.app()
         with self.assertRaises(ContractError):
             self.merge(app)
@@ -1455,8 +1532,8 @@ class VerifyAndMergeTests(GovernanceFixture):
         }
         bad = dict(evidence, merger="someone-else")
         with self.assertRaises(ContractError):
-            self.gov.confirm(self.lease, KEY, bad)
-        done = self.gov.confirm(self.lease, KEY, evidence)
+            self.gov.confirm(KEY, bad)
+        done = self.gov.confirm(KEY, evidence)
         self.assertEqual(done["phase"], "done")
         self.assertEqual(done["completion"], evidence)
 
