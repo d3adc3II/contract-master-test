@@ -50,7 +50,7 @@ when `pull_requests` is set, a second run with its own token, container, log and
 - `execute(config, label, repos, token, live, force, logs, run)`: container `renovate-<label>`,
   log `<label>.log`, `settings["force"] = force`.
 
-- [ ] **Step 1: Write the failing tests.** Test config gains `"pull_requests": ["b"]` on installation
+- [x] **Step 1: Write the failing tests.** Test config gains `"pull_requests": ["b"]` on installation
   `one` and `"pull_request_force": {"platformCommit": "enabled"}`; `CONFIG["force"]` becomes
   `{"automerge": False, "dependencyDashboardApproval": True}`. `World.logs` gets
   `"one": finished("one/a")`, `"one-pr": finished("one/b")`. New tests:
@@ -70,13 +70,13 @@ when `pull_requests` is set, a second run with its own token, container, log and
     environment (`unittest.mock.patch.dict(os.environ)`), every run's `env["LOG_LEVEL"] == "debug"`;
     without it, `"info"`.
   - Update `test_live_run_is_not_a_dry_run_and_never_onboards` and the token-coverage test for the split.
-- [ ] **Step 2:** `python3 -m unittest tests.test_renovate_run -v` → the new tests FAIL.
-- [ ] **Step 3:** implement `lanes`, `forced`, and the new `mint`/`execute` signatures; `run_all`
+- [x] **Step 2:** `python3 -m unittest tests.test_renovate_run -v` → the new tests FAIL.
+- [x] **Step 3:** implement `lanes`, `forced`, and the new `mint`/`execute` signatures; `run_all`
   loops over lanes, keeping one report row per repository and per-lane errors prefixed `<label>: `.
   A `ValueError` from `lanes` becomes one error for that owner and its repositories report
   "did not finish".
-- [ ] **Step 4:** the module's tests PASS.
-- [ ] **Step 5:** commit "Run Renovate's pull-request repositories with their own token and settings (D3S-191)".
+- [x] **Step 4:** the module's tests PASS.
+- [x] **Step 5:** commit "Run Renovate's pull-request repositories with their own token and settings (D3S-191)".
 
 ### Task 2: Judge pull requests by lane and branch
 
@@ -86,7 +86,7 @@ when `pull_requests` is set, a second run with its own token, container, log and
 `read_pulls()` GETs `/repos/<repo>/pulls?state=open&per_page=100` and keeps those whose
 `user.login == slug + "[bot]"`.
 
-- [ ] **Step 1: Write the failing tests.** `World` answers `/pulls` from `self.pulls` (default `[]`
+- [x] **Step 1: Write the failing tests.** `World` answers `/pulls` from `self.pulls` (default `[]`
   per repository), each `{"html_url", "head": {"ref"}, "user": {"login": "bot[bot]"}}`.
   - `test_renovate_branch_pull_request_is_fine_in_a_pull_request_repository`: `one/b` has an App PR on
     `renovate/weekly-minor-and-patch-updates` (also listed in its issues with `pull_request`) →
@@ -97,11 +97,11 @@ when `pull_requests` is set, a second run with its own token, container, log and
     `one/a` issues → problem contains its URL.
   - `test_unreadable_pull_requests_fail_that_repository`: `/pulls` for `one/b` raises `ProviderError`
     → problem "could not read its pull requests".
-- [ ] **Step 2:** the new tests FAIL.
-- [ ] **Step 3:** implement; in a pull-request lane, issue entries with `pull_request` are ignored
+- [x] **Step 2:** the new tests FAIL.
+- [x] **Step 3:** implement; in a pull-request lane, issue entries with `pull_request` are ignored
   (pulls carry the branch) and each pull whose `head.ref` does not start with `renovate/` is a problem.
-- [ ] **Step 4:** the module's tests PASS.
-- [ ] **Step 5:** commit "Accept Renovate pull requests only on renovate/ branches in their repositories (D3S-191)".
+- [x] **Step 4:** the module's tests PASS.
+- [x] **Step 5:** commit "Accept Renovate pull requests only on renovate/ branches in their repositories (D3S-191)".
 
 ### Task 3: Config and docs
 
@@ -109,7 +109,7 @@ when `pull_requests` is set, a second run with its own token, container, log and
 "Merging Renovate's pull requests"), `scripts/renovate_run.py` docstring; test `tests/test_renovate_run.py`
 (`RenovateRunnerConfigTests`).
 
-- [ ] **Step 1: Write the failing tests.**
+- [x] **Step 1: Write the failing tests.**
   - `test_pull_request_repositories_have_an_enabled_dependency_review`: every `owner/name` in any
     `pull_requests` is in that installation's `repositories` and has `dependency_review.enabled` True;
     the set equals `{"d3hl/subscription-tracker"}`.
@@ -119,21 +119,26 @@ when `pull_requests` is set, a second run with its own token, container, log and
     and `dependencyDashboardApproval` True; a rule `matchUpdateTypes == ["major"]` has
     `minimumReleaseAge == "30 days"`; the last rule has `matchUpdateTypes == ["minor", "patch"]`,
     `groupName == "weekly minor and patch updates"`, `dependencyDashboardApproval` False.
-- [ ] **Step 2:** they FAIL.
-- [ ] **Step 3:** add `"pull_requests": ["subscription-tracker"]` to the `d3hl` installation and
+- [x] **Step 2:** they FAIL.
+- [x] **Step 3:** add `"pull_requests": ["subscription-tracker"]` to the `d3hl` installation and
   `pull_request_force` as tested; update the docstring ("The token never allows…") and orca.md.
-- [ ] **Step 4:** full suite `python3 -m unittest discover -s tests -v` PASSES.
-- [ ] **Step 5:** commit "Open Renovate's patch/minor pull requests in subscription-tracker (D3S-191)".
+- [x] **Step 4:** full suite `python3 -m unittest discover -s tests -v` PASSES.
+- [x] **Step 5:** commit "Open Renovate's patch/minor pull requests in subscription-tracker (D3S-191)".
 
 ### Task 4: Pull request and the gated rollout
 
-- [ ] Push the branch and open the PR (`Related to D3S-191`); Antigravity review and the Codex App
+- [x] Push the branch and open the PR (`Related to D3S-191`); Antigravity review and the Codex App
   merge, or the owner merges.
-- [ ] Review fixes (owner, 2026-12-19): `--pull-requests` switch, approval rules as ordinary
+- [x] Review fixes (owner, 2026-12-19): `--pull-requests` switch, approval rules as ordinary
   `pull_request_rules` instead of forced, `/pulls` read in full. See the design.
 - [ ] After merge, dry run with `RENOVATE_RUN_LOG_LEVEL=debug python3 scripts/renovate_run.py --pull-requests`: the
   subscription-tracker log shows the patch/minor branch without "pending approval", majors and lockfile
   maintenance pending, only the npm manager, and result `done`. Anything else: stop, back to design.
-- [ ] The owner approves the first `--live --pull-requests` run, then changes the automation's command to
-  it. Its first PR must be recorded eligible by `review-scan`.
-- [ ] Two-week watch, then the next repository (a new owner decision).
+  Left open: no record of this dry run was found on 2026-12-20. The live run of 2026-12-19 showed the
+  same facts: the patch/minor PR opened, lockfile maintenance pending approval, only npm, result `done`.
+  The major (`hono` v5) was listed under "Pending Status Checks": Renovate tests the 30-day release age
+  before approval (`lib/workers/repository/update/branch/index.ts:156-183`), so it needs approval after that.
+- [x] The owner approves the first `--live --pull-requests` run, then changes the automation's command to
+  it. Its first PR must be recorded eligible by `review-scan`. Done 2026-12-19: after the commit status
+  fix (#187), subscription-tracker #23 opened, passed the `review-*` steps and merged.
+- [ ] Two-week watch (2026-12-19 to 2027-01-02), then the next repository (a new owner decision).

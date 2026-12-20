@@ -282,9 +282,9 @@ Repositories with an enabled `dependency_review` block (only `subscription-track
 merge Renovate's PRs through the `review-*` steps
 ([workflow](../policies/workflow.md#dependency-prs), D3S-191). Only the runner's
 `pull_requests` repositories get such PRs, and only the weekly patch/minor group. The automation
-runs plain `--live` until the owner approves the first `--live --pull-requests` run and changes
-its command; that first PR must be recorded eligible by `review-scan`.
-After two weeks of merges, the next repository is a new owner decision.
+has run `--live --pull-requests` since 2026-12-19. The first PR (subscription-tracker #23) merged
+that day through the `review-*` steps, and its record is `done`. The two-week watch runs to
+2027-01-02; after it, the next repository is a new owner decision.
 
 ## Durable authority
 
