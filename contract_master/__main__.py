@@ -6,6 +6,7 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
+from typing import Callable, NamedTuple, Tuple
 from . import brief, context, evidence, github, github_app, governance, preflight, turns
 from .adapters import Intake, LinearTransport, Orca, latest_handoff, validate_issue
 from .contracts import ContractError, ROOT
@@ -13,86 +14,158 @@ from .manager import Manager
 from .outbox import Outbox, SendNotAttempted
 from .store import Store
 
-REPORT = ("task", "token", "file")
-SETTLEMENT = ("task", "token", "settlement_evidence")
-
-# Subcommand -> positional arguments, in help order.
-COMMANDS = {
-    "doctor": (),
-    "reconcile": (),
-    "flush": (),
-    "flush-one": (),
-    "recover-not-sent": ("file",),
-    "validate-issue": ("issue",),
-    "latest-handoff": ("issue",),
-    "export-handoffs": (),
-    "intake": ("file",),
-    "inspect-checkout": ("task", "workspace", "commit"),
-    "run-checks": ("target", "workspace", "commit"),
-    "show": ("task",),
-    "tasks": (),
-    "outbox-list": (),
-    "claim": ("task", "owner", "workspace", "branch"),
-    "pin-context": REPORT,
-    "plan": REPORT,
-    "implementation": REPORT,
-    "verify": REPORT,
-    "complete": REPORT,
-    "draft-followup": ("task", "token"),
-    "close-escalated-pr": ("task", "token"),
-    "handoff": REPORT,
-    "orca-receipt": REPORT,
-    "prepare-dispatch": ("task", "token", "runner"),
-    "observe-head": ("task", "token", "commit"),
-    "confirm-merge": ("task", "token", "pr_url"),
-    "open-pr": ("task", "token"),
-    "codex-merge": ("task", "token"),
-    "release": SETTLEMENT,
-    "supersede": SETTLEMENT,
-    "settle-external": REPORT,
-    "bundle": ("commit",),
-    "antigravity-verify": ("checkout", "prompt", "schema", "output"),
-    "codex-verify": ("checkout", "prompt", "schema", "output"),
-    "turn-start": (),
-    "turn-claim": (),
-    "turn-renew": ("lease",),
-    "turn-end": ("lease",),
-    "turn-check": (),
-    "turn-brief": (),
-    "preflight": (),
-    "review-refresh": (),
-    "review-scan": (),
-    "review-gap": (),
-    "review-list": (),
-    "review-show": ("key",),
-    "review-inspect": ("key", "workspace"),
-    "review-verify": ("key", "file"),
-    "review-merge": ("key",),
-    "review-confirm": ("key", "file"),
-}
-
-# Commands that take (task, token, JSON report file).
-REPORT_METHODS = {
-    "pin-context": "pin_context",
-    "plan": "record_plan",
-    "implementation": "implementation",
-    "verify": "verify",
-    "complete": "complete",
-    "draft-followup": "draft_followup",
-    "handoff": "handoff",
-    "orca-receipt": "record_orca_receipt",
-}
-
-LEASE_COMMANDS = set(REPORT_METHODS) | {
-    "intake", "reconcile", "claim", "prepare-dispatch", "observe-head", "confirm-merge",
-    "open-pr", "codex-merge", "close-escalated-pr", "release", "supersede", "settle-external", "flush", "flush-one",
-    "recover-not-sent", "export-handoffs",
-    "review-refresh", "review-scan", "review-gap", "review-verify", "review-merge", "review-confirm",
-}
-
 
 def read(path):
     return json.loads(Path(path).read_text())
+
+
+class Call:
+    """One command run: its parsed arguments, the registry, and the modules opened for it on demand."""
+
+    def __init__(self, args):
+        self.args, self.registry, self.lease = args, read(args.registry), getattr(args, "lease", None)
+
+    def store(self):
+        return Store(self.args.database)
+
+    def manager(self):
+        return Manager(self.args.database, self.registry, lease=self.lease)
+
+    def governance(self):
+        return governance.Governance(self.store(), self.registry, lease=self.lease)
+
+    def turns(self):
+        return turns.TurnLease(self.store())
+
+    def outbox(self):
+        return Outbox(self.manager().store)
+
+    def linear(self):
+        return LinearTransport(Orca(), self.registry["linear_workspace"])
+
+    def linear_issue(self):
+        return Orca().issue(self.args.issue, self.registry["linear_workspace"])
+
+
+class Command(NamedTuple):
+    """Everything the parser, the dispatch and the command sheet know about one command."""
+    name: str
+    positionals: Tuple[str, ...]
+    lease: bool  # No default: a new command must say whether it needs the turn lease.
+    handler: Callable[[Call], object]
+    live: bool = False  # Takes --live; without it the command is a dry run.
+    options: Tuple[Tuple[str, dict], ...] = ()  # (flag, add_argument keywords)
+
+    def all_options(self):
+        return ((("--live", {"action": "store_true"}),) if self.live else ()) + self.options
+
+
+def task_report(method):
+    """Handler that gives the manager method (task, token, JSON report file)."""
+    return lambda call: getattr(call.manager(), method)(call.args.task, call.args.token, read(call.args.file))
+
+
+REPORT = ("task", "token", "file")
+SETTLEMENT = ("task", "token", "settlement_evidence")
+VERIFIER = ("checkout", "prompt", "schema", "output")
+SUMMARY = ("--summary", {"action": "store_true"})
+MINUTES = ("--minutes", {"type": int, "default": turns.DEFAULT_MINUTES, "metavar": "N"})
+# A checkout holding both commits: the manager compares their trees itself (D3S-198).
+WORKSPACE = ("--workspace", {"metavar": "DIR"})
+
+# One record per command, in help order. Handlers are lambdas so that tests can patch the names they use.
+COMMAND_RECORDS = {record.name: record for record in (
+    Command("doctor", (), lease=False, handler=lambda call: doctor(call)),
+    Command("reconcile", (), lease=True, handler=lambda call: reconcile(call), options=(SUMMARY,)),
+    Command("flush", (), lease=True, handler=lambda call: call.outbox().flush_all(call.linear())),
+    Command("flush-one", (), lease=True, handler=lambda call: call.outbox().flush_one(call.linear())),
+    Command("recover-not-sent", ("file",), lease=True,
+            handler=lambda call: call.outbox().recover_not_sent(read(call.args.file))),
+    Command("validate-issue", ("issue",), lease=False,
+            handler=lambda call: validate_issue(call.registry, call.linear_issue())),
+    Command("latest-handoff", ("issue",), lease=False, handler=lambda call: latest_handoff(call.linear_issue())),
+    Command("export-handoffs", (), lease=True, handler=lambda call: call.manager().export_handoffs()),
+    Command("intake", ("file",), lease=True, handler=lambda call: call.manager().intake(read(call.args.file))),
+    Command("inspect-checkout", ("task", "workspace", "commit"), lease=False,
+            handler=lambda call: inspect_task_checkout(call.manager(), call.args)),
+    Command("run-checks", ("target", "workspace", "commit"), lease=False,
+            handler=lambda call: run_checks(call.manager(), call.store(), call.registry, call.args)),
+    Command("show", ("task",), lease=False, handler=lambda call: call.manager().task(call.args.task)),
+    Command("tasks", (), lease=False, handler=lambda call: list_tasks(call.manager().store, call.args.issue),
+            options=(("--issue", {"metavar": "ISSUE"}),)),
+    Command("outbox-list", (), lease=False, handler=lambda call: list_outbox(call.manager().store)),
+    Command("claim", ("task", "owner", "workspace", "branch"), lease=True,
+            handler=lambda call: {"token": call.manager().claim(call.args.task, call.args.owner,
+                                                                call.args.workspace, call.args.branch)}),
+    Command("pin-context", REPORT, lease=True, handler=task_report("pin_context")),
+    Command("plan", REPORT, lease=True, handler=task_report("record_plan")),
+    Command("implementation", REPORT, lease=True, handler=task_report("implementation")),
+    # The verifier's own output, so the record can only raise a finding (D3S-202).
+    Command("verify", REPORT, lease=True,
+            handler=lambda call: call.manager().verify(call.args.task, call.args.token, read(call.args.file),
+                                                       read(call.args.verifier_output)),
+            options=(("--verifier-output", {"required": True, "metavar": "FILE"}),)),
+    Command("complete", REPORT, lease=True, handler=lambda call: complete(call.manager(), call.args),
+            options=(WORKSPACE,)),
+    Command("draft-followup", ("task", "token"), lease=True, handler=task_report("draft_followup"),
+            options=(("--file", {"required": True, "metavar": "FILE"}),)),
+    Command("close-escalated-pr", ("task", "token"), lease=True, live=True,
+            handler=lambda call: close_escalated_pr(call.manager(), call.registry, call.args)),
+    Command("handoff", REPORT, lease=True, handler=task_report("handoff")),
+    Command("orca-receipt", REPORT, lease=True, handler=task_report("record_orca_receipt")),
+    Command("prepare-dispatch", ("task", "token", "runner"), lease=True, live=True,
+            handler=lambda call: call.manager().prepare_dispatch(call.args.task, call.args.token,
+                                                                 read(call.args.runner), call.args.live)),
+    Command("observe-head", ("task", "token", "commit"), lease=True,
+            handler=lambda call: call.manager().observe_head(call.args.task, call.args.token, call.args.commit)),
+    Command("confirm-merge", ("task", "token", "pr_url"), lease=True,
+            handler=lambda call: call.manager().confirm_merge(call.args.task, call.args.token, github.GitHub(),
+                                                              call.args.pr_url)),
+    Command("open-pr", ("task", "token"), lease=True, live=True,
+            handler=lambda call: open_pr(call.manager(), call.registry, call.args)),
+    Command("codex-merge", ("task", "token"), lease=True, live=True,
+            handler=lambda call: codex_merge(call.manager(), call.registry, call.args)),
+    Command("release", SETTLEMENT, lease=True,
+            handler=lambda call: call.manager().release(call.args.task, call.args.token,
+                                                        call.args.settlement_evidence)),
+    Command("supersede", SETTLEMENT, lease=True,
+            handler=lambda call: call.manager().supersede(call.args.task, call.args.token,
+                                                          call.args.settlement_evidence)),
+    Command("settle-external", REPORT, lease=True,
+            handler=lambda call: call.manager().settle_external(call.args.task, call.args.token,
+                                                                read(call.args.file), github.GitHub())),
+    Command("bundle", ("commit",), lease=False, handler=lambda call: bundle(call.registry, call.args),
+            options=(("--destination", {"default": str(ROOT / ".state/context"), "metavar": "DIR"}),)),
+    Command("antigravity-verify", VERIFIER, lease=False, handler=lambda call: antigravity_verify(call.args)),
+    Command("codex-verify", VERIFIER, lease=False, handler=lambda call: codex_verify(call.args)),
+    Command("turn-start", (), lease=False, handler=lambda call: call.turns().start(call.args.minutes),
+            options=(MINUTES,)),
+    Command("turn-claim", (), lease=False,
+            handler=lambda call: preflight.claim(call.turns(), Path.home() / preflight.HELD_RESULT)),
+    Command("turn-renew", ("lease",), lease=False,
+            handler=lambda call: call.turns().renew(call.args.lease, call.args.minutes), options=(MINUTES,)),
+    Command("turn-end", ("lease",), lease=False, handler=lambda call: call.turns().end(call.args.lease)),
+    Command("turn-check", (), lease=False, handler=lambda call: call.turns().check()),
+    Command("turn-brief", (), lease=False,
+            handler=lambda call: brief.turn_brief(call.store(), call.registry, Orca())),
+    Command("preflight", (), lease=False, handler=lambda call: run_preflight(call),
+            options=(("--hold", {"action": "store_true"}),)),
+    Command("review-refresh", (), lease=True,
+            handler=lambda call: review_refresh(call.store(), call.registry, call.args)),
+    Command("review-scan", (), lease=True, handler=lambda call: review_scan(call.store(), call.registry, call.args)),
+    Command("review-gap", (), lease=True, handler=lambda call: review_gap(call.store(), call.registry, call.args)),
+    Command("review-list", (), lease=False, handler=lambda call: review_list(call.governance(), call.args),
+            options=(SUMMARY,)),
+    Command("review-show", ("key",), lease=False, handler=lambda call: review_show(call.governance(), call.args)),
+    Command("review-inspect", ("key", "workspace"), lease=False,
+            handler=lambda call: review_inspect(call.store(), call.registry, call.args)),
+    Command("review-verify", ("key", "file"), lease=True,
+            handler=lambda call: call.governance().verify(call.args.key, read(call.args.file))),
+    Command("review-merge", ("key",), lease=True, live=True,
+            handler=lambda call: review_merge(call.store(), call.registry, call.args)),
+    Command("review-confirm", ("key", "file"), lease=True,
+            handler=lambda call: review_confirm(call.governance(), call.args), options=(WORKSPACE,)),
+)}
 
 
 def parser():
@@ -100,129 +173,74 @@ def parser():
     root.add_argument("--registry", default=str(ROOT / "config/registry.json"))
     root.add_argument("--database", default=str(ROOT / ".state/manager.sqlite3"))
     sub = root.add_subparsers(dest="command", required=True)
-    for name, positionals in COMMANDS.items():
-        command = sub.add_parser(name)
-        for argument in positionals:
+    for record in COMMAND_RECORDS.values():
+        command = sub.add_parser(record.name)
+        for argument in record.positionals:
             command.add_argument(argument)
-        if name in ("prepare-dispatch", "open-pr", "codex-merge", "review-merge", "close-escalated-pr"):
-            command.add_argument("--live", action="store_true")
-        if name in LEASE_COMMANDS:
+        if record.lease:
             command.add_argument("--lease", required=True)
-        if name == "draft-followup":
-            command.add_argument("--file", required=True)
-        if name in ("turn-start", "turn-renew"):
-            command.add_argument("--minutes", type=int, default=turns.DEFAULT_MINUTES)
-        if name == "bundle":
-            command.add_argument("--destination", default=str(ROOT / ".state/context"))
-        if name == "preflight":
-            command.add_argument("--hold", action="store_true")
-        if name in ("reconcile", "review-list"):
-            command.add_argument("--summary", action="store_true")
-        if name == "tasks":
-            command.add_argument("--issue")
-        if name == "verify":
-            # The verifier's own output, so the record can only raise a finding (D3S-202).
-            # Enforced in run(): the generated command sheet must keep its size cap.
-            command.add_argument("--verifier-output")
-        if name in ("complete", "review-confirm"):
-            # A checkout holding both commits: the manager compares their trees itself (D3S-198).
-            command.add_argument("--workspace")
+        for flag, keywords in record.all_options():
+            command.add_argument(flag, **keywords)
     return root
 
 
+def syntax_sheet():
+    """Markdown command sheet for the coordinator prompt, generated from COMMAND_RECORDS."""
+    def line(record):
+        words = [record.name, *(argument.upper() for argument in record.positionals)]
+        for flag, keywords in record.all_options():
+            option = " ".join([flag] + ([keywords["metavar"]] if "metavar" in keywords else []))
+            words.append(option if keywords.get("required") else "[" + option + "]")
+        return "- `" + " ".join(words) + "`"
+
+    records = COMMAND_RECORDS.values()
+    return "\n".join(["Need `--lease LEASE`:", "", *(line(record) for record in records if record.lease), "",
+                      "Take no `--lease`:", "", *(line(record) for record in records if not record.lease)]) + "\n"
+
+
 def run(args):
-    registry = read(args.registry)
-    command = args.command
-    if command.startswith("review-"):
-        return review_commands(Store(args.database), registry, args)
-    if command == "antigravity-verify":
-        from . import antigravity
-        return antigravity.run(args.checkout, args.prompt, args.schema, args.output)
-    if command == "codex-verify":
-        from . import codex_verify
-        return codex_verify.run(args.checkout, args.prompt, args.schema, args.output)
-    if command == "turn-brief":
-        return brief.turn_brief(Store(args.database), registry, Orca())
-    if command == "preflight":
-        store = Store(args.database)
-        return preflight.run(turns.TurnLease(store), preflight_steps(store, registry, args), args.hold)
-    if command.startswith("turn-"):
-        lease = turns.TurnLease(Store(args.database))
-        if command == "turn-start":
-            return lease.start(args.minutes)
-        if command == "turn-claim":
-            return preflight.claim(lease, Path.home() / preflight.HELD_RESULT)
-        if command == "turn-renew":
-            return lease.renew(args.lease, args.minutes)
-        return lease.end(args.lease) if command == "turn-end" else lease.check()
-    manager = Manager(args.database, registry, lease=getattr(args, "lease", None))
-    if command == "verify":
-        if not args.verifier_output:
-            raise ContractError("verify requires --verifier-output PATH")
-        return manager.verify(args.task, args.token, read(args.file), read(args.verifier_output))
-    if command == "complete":
-        report = read(args.file)
-        task = manager.task(args.task)
-        return manager.complete(args.task, args.token, report, trees=completion_trees(args, report),
-                                ancestry=completion_ancestry(manager, args, task))
-    if command in REPORT_METHODS:
-        return getattr(manager, REPORT_METHODS[command])(args.task, args.token, read(args.file))
-    if command == "doctor":
-        from .readiness import report
-        return report(registry)
-    if command == "bundle":
-        docs = sorted({d for r in registry["repositories"].values() for d in r["required_context"]})
-        return context.build(ROOT, args.commit, docs, args.destination, registry["reviewed_master_commits"])
-    if command == "intake":
-        return manager.intake(read(args.file))
-    if command == "inspect-checkout":
-        from .evidence import inspect_checkout
-        task = manager.task(args.task)
-        issue = task["issue"]
-        checks = {key: task["policy"]["checks"][key] for key in issue["required_checks"]}
-        return inspect_checkout(args.workspace, issue["base_commit"], args.commit, issue["allowed_scope"], checks)
-    if command == "run-checks":
-        return run_checks(manager, Store(args.database), registry, args)
-    if command == "show":
-        return manager.task(args.task)
-    if command == "claim":
-        return {"token": manager.claim(args.task, args.owner, args.workspace, args.branch)}
-    if command == "prepare-dispatch":
-        return manager.prepare_dispatch(args.task, args.token, read(args.runner), args.live)
-    if command == "observe-head":
-        return manager.observe_head(args.task, args.token, args.commit)
-    if command == "confirm-merge":
-        from .github import GitHub
-        return manager.confirm_merge(args.task, args.token, GitHub(), args.pr_url)
-    if command in ("open-pr", "codex-merge", "close-escalated-pr"):
-        return github_writes(manager, registry, args)
-    if command == "release":
-        return manager.release(args.task, args.token, args.settlement_evidence)
-    if command == "supersede":
-        return manager.supersede(args.task, args.token, args.settlement_evidence)
-    if command == "settle-external":
-        from .github import GitHub
-        return manager.settle_external(args.task, args.token, read(args.file), GitHub())
-    if command == "export-handoffs":
-        return manager.export_handoffs()
-    if command == "reconcile":
-        outcomes = Intake(manager, Orca(), registry["linear_workspace"]).reconcile()
-        return summarize_reconcile(outcomes) if args.summary else outcomes
-    if command == "tasks":
-        return list_tasks(manager.store, args.issue)
-    if command == "outbox-list":
-        return list_outbox(manager.store)
-    if command == "latest-handoff":
-        return latest_handoff(Orca().issue(args.issue, registry["linear_workspace"]))
-    if command == "flush":
-        return Outbox(manager.store).flush_all(LinearTransport(Orca(), registry["linear_workspace"]))
-    if command == "flush-one":
-        return Outbox(manager.store).flush_one(LinearTransport(Orca(), registry["linear_workspace"]))
-    if command == "recover-not-sent":
-        return Outbox(manager.store).recover_not_sent(read(args.file))
-    if command == "validate-issue":
-        return validate_issue(registry, Orca().issue(args.issue, registry["linear_workspace"]))
-    raise ContractError("Unknown command: " + command)
+    return COMMAND_RECORDS[args.command].handler(Call(args))
+
+
+def doctor(call):
+    from .readiness import report
+    call.manager()  # Opens the database, so an unreadable one is a blocker here too.
+    return report(call.registry)
+
+
+def reconcile(call):
+    outcomes = Intake(call.manager(), Orca(), call.registry["linear_workspace"]).reconcile()
+    return summarize_reconcile(outcomes) if call.args.summary else outcomes
+
+
+def bundle(registry, args):
+    docs = sorted({d for r in registry["repositories"].values() for d in r["required_context"]})
+    return context.build(ROOT, args.commit, docs, args.destination, registry["reviewed_master_commits"])
+
+
+def antigravity_verify(args):
+    from . import antigravity
+    return antigravity.run(args.checkout, args.prompt, args.schema, args.output)
+
+
+def codex_verify(args):
+    from . import codex_verify as verifier
+    return verifier.run(args.checkout, args.prompt, args.schema, args.output)
+
+
+def inspect_task_checkout(manager, args):
+    from .evidence import inspect_checkout
+    task = manager.task(args.task)
+    issue = task["issue"]
+    checks = {key: task["policy"]["checks"][key] for key in issue["required_checks"]}
+    return inspect_checkout(args.workspace, issue["base_commit"], args.commit, issue["allowed_scope"], checks)
+
+
+def complete(manager, args):
+    report = read(args.file)
+    task = manager.task(args.task)
+    return manager.complete(args.task, args.token, report, trees=completion_trees(args, report),
+                            ancestry=completion_ancestry(manager, args, task))
 
 
 def completion_trees(args, report):
@@ -316,58 +334,46 @@ def preflight_steps(store, registry, args):
         outbox=outbox)
 
 
-def syntax_sheet():
-    """Markdown command sheet for the coordinator prompt, generated from COMMANDS and LEASE_COMMANDS."""
-    options = {"reconcile": " [--summary]", "review-list": " [--summary]", "tasks": " [--issue ISSUE]",
-               "complete": " [--workspace DIR]", "review-confirm": " [--workspace DIR]",
-               "turn-start": " [--minutes N]", "turn-renew": " [--minutes N]", "bundle": " [--destination DIR]",
-               "preflight": " [--hold]"}
-    lines = []
-    for name, positionals in COMMANDS.items():
-        words = [name, *(argument.upper() for argument in positionals)]
-        if name in ("prepare-dispatch", "open-pr", "codex-merge", "review-merge", "close-escalated-pr"):
-            words.append("[--live]")
-        if name == "draft-followup":
-            words.append("--file FILE")
-        if name in LEASE_COMMANDS:
-            words.append("--lease LEASE")
-        lines.append("- `" + " ".join(words) + options.get(name, "") + "`")
-    return "\n".join(lines) + "\n"
+def run_preflight(call):
+    store = call.store()
+    return preflight.run(turns.TurnLease(store), preflight_steps(store, call.registry, call.args), call.args.hold)
 
 
-def github_writes(manager, registry, args):
+def live_github_write(registry, repo, task, args, role, steps, act):
     """Dry run by default: report intended calls and blockers without touching GitHub or the task."""
-    from . import github_app
-    task = manager.task(args.task)
-    if args.command == "close-escalated-pr":
-        # The App that opened the escalated PR acts on the escalated repository, not the follow-up's.
-        if not task.get("followup_of"):
-            raise ContractError("Task is not a linked follow-up")
-        escalated = manager.task(task["followup_of"]["task"])
-        repo = registry["repositories"][escalated["issue"]["repo_id"]]
-    else:
-        repo = registry["repositories"][task["issue"]["repo_id"]]
-    role = "pr" if args.command in ("open-pr", "close-escalated-pr") else "merge"
-    if not args.live:
-        if args.command == "close-escalated-pr":
-            steps = ["read escalated PR", "comment with follow-up link once", "close PR if open"]
-        elif role == "pr":
-            steps = ["find PR for " + str(task["branch"]), "push output commit if needed", "open PR if missing"]
-        else:
-            steps = ["read PR and reviews", "post " + github_app.CHECK_NAME, "approve exact commit",
-                     "wait up to 60 s for checks to settle", "merge with sha", "confirm-merge"]
-        return {"dry_run": True, "phase": task["phase"], "output_commit": task["output_commit"], "steps": steps,
-                "blockers": github_app.problems(repo)}
     blockers = github_app.problems(repo)
+    if not args.live:
+        return {"dry_run": True, "phase": task["phase"], "output_commit": task["output_commit"], "steps": steps,
+                "blockers": blockers}
     if not registry["automation_enabled"] or not repo["merge_gate_audited"] or blockers:
         raise ContractError("Live GitHub writes are not enabled: " + "; ".join(blockers or ["activation gates"]))
-    app = github_app.RepoApp(repo, role)
-    if args.command == "close-escalated-pr":
-        return manager.close_escalated_pr(args.task, args.token, app)
-    if role == "pr":
-        return manager.open_pr(args.task, args.token, app)
-    from .github import GitHub
-    return manager.codex_merge(args.task, args.token, app, GitHub())
+    return act(github_app.RepoApp(repo, role))
+
+
+def open_pr(manager, registry, args):
+    task = manager.task(args.task)
+    steps = ["find PR for " + str(task["branch"]), "push output commit if needed", "open PR if missing"]
+    return live_github_write(registry, registry["repositories"][task["issue"]["repo_id"]], task, args, "pr", steps,
+                             lambda app: manager.open_pr(args.task, args.token, app))
+
+
+def codex_merge(manager, registry, args):
+    task = manager.task(args.task)
+    steps = ["read PR and reviews", "post " + github_app.CHECK_NAME, "approve exact commit",
+             "wait up to 60 s for checks to settle", "merge with sha", "confirm-merge"]
+    return live_github_write(registry, registry["repositories"][task["issue"]["repo_id"]], task, args, "merge", steps,
+                             lambda app: manager.codex_merge(args.task, args.token, app, github.GitHub()))
+
+
+def close_escalated_pr(manager, registry, args):
+    task = manager.task(args.task)
+    if not task.get("followup_of"):
+        raise ContractError("Task is not a linked follow-up")
+    # The App that opened the escalated PR acts on the escalated repository, not the follow-up's.
+    escalated = manager.task(task["followup_of"]["task"])
+    steps = ["read escalated PR", "comment with follow-up link once", "close PR if open"]
+    return live_github_write(registry, registry["repositories"][escalated["issue"]["repo_id"]], task, args, "pr",
+                             steps, lambda app: manager.close_escalated_pr(args.task, args.token, app))
 
 
 def clean_checkout(root):
@@ -505,31 +511,20 @@ def run_checks(manager, store, registry, args):
     return commit_checks(args.workspace, args.commit, checks)
 
 
-def review_commands(store, registry, args):
-    engine = governance.Governance(store, registry, lease=getattr(args, "lease", None))
-    if args.command == "review-refresh":
-        return review_refresh(store, registry, args)
-    if args.command == "review-scan":
-        return review_scan(store, registry, args)
-    if args.command == "review-gap":
-        return review_gap(store, registry, args)
-    if args.command == "review-list":
-        return summarize_reviews(engine.list()) if args.summary else engine.list()
-    if args.command == "review-show":
-        record = engine.get(args.key)
-        if not record:
-            raise ContractError("Unknown governance record")
-        return record
-    if args.command == "review-inspect":
-        return review_inspect(store, registry, args)
-    if args.command == "review-verify":
-        return engine.verify(args.key, read(args.file))
-    if args.command == "review-merge":
-        return review_merge(store, registry, args)
-    if args.command == "review-confirm":
-        report = read(args.file)
-        return engine.confirm(args.key, report, trees=completion_trees(args, report))
-    raise ContractError("Unknown command: " + args.command)
+def review_list(engine, args):
+    return summarize_reviews(engine.list()) if args.summary else engine.list()
+
+
+def review_show(engine, args):
+    record = engine.get(args.key)
+    if not record:
+        raise ContractError("Unknown governance record")
+    return record
+
+
+def review_confirm(engine, args):
+    report = read(args.file)
+    return engine.confirm(args.key, report, trees=completion_trees(args, report))
 
 
 def main():

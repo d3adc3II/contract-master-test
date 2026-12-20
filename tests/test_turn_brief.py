@@ -2,6 +2,7 @@
 import json
 import tempfile
 import unittest
+import unittest.mock
 from pathlib import Path
 
 from contract_master import __main__ as cli
@@ -134,12 +135,12 @@ class TurnBriefTests(unittest.TestCase):
         self.assertEqual(brief["scan"][0]["error"], "boom")
 
     def test_review_gap_is_a_leased_command(self):
-        self.assertIn("review-gap", cli.COMMANDS)
-        self.assertIn("review-gap", cli.LEASE_COMMANDS)
+        self.assertEqual(cli.parser().parse_args(["review-gap", "--lease", "l"]).lease, "l")
+        with self.assertRaises(SystemExit), unittest.mock.patch("sys.stderr"):
+            cli.parser().parse_args(["review-gap"])
 
     def test_brief_is_read_only_and_takes_no_lease(self):
-        self.assertIn("turn-brief", cli.COMMANDS)
-        self.assertNotIn("turn-brief", cli.LEASE_COMMANDS)
+        self.assertFalse(hasattr(cli.parser().parse_args(["turn-brief"]), "lease"))
         before = self.store.path.stat().st_mtime_ns
         self.brief(FakeOrca())
         with self.store.transaction(write=False) as db:

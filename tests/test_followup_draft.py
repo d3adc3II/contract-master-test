@@ -1,6 +1,9 @@
 import json
 import re
+import tempfile
 import unittest
+from pathlib import Path
+from unittest import mock
 
 from contract_master import __main__ as cli
 from contract_master import followup_draft
@@ -301,12 +304,18 @@ class CarryOverTests(FollowupFixture):
 
 class FollowupCliTests(unittest.TestCase):
     def test_draft_followup_is_a_lease_report_command(self):
-        self.assertEqual(cli.COMMANDS["draft-followup"], ("task", "token"))
-        self.assertEqual(cli.REPORT_METHODS["draft-followup"], "draft_followup")
-        self.assertIn("draft-followup", cli.LEASE_COMMANDS)
-        # The lease is required because it is in LEASE_COMMANDS, like every other lease command.
         args = cli.parser().parse_args(["draft-followup", "t", "k", "--file", "d.json", "--lease", "l"])
         self.assertEqual((args.file, args.task, args.token), ("d.json", "t", "k"))
+        with self.assertRaises(SystemExit), mock.patch("sys.stderr"):
+            cli.parser().parse_args(["draft-followup", "t", "k", "--file", "d.json"])
+
+    def test_draft_followup_passes_the_report_to_the_manager(self):
+        with tempfile.TemporaryDirectory() as temp:
+            draft = Path(temp) / "draft.json"
+            draft.write_text('{"title": "Narrowed"}')
+            with mock.patch.object(cli, "Manager") as manager:
+                cli.run(cli.parser().parse_args(["draft-followup", "t", "k", "--file", str(draft), "--lease", "l"]))
+        manager.return_value.draft_followup.assert_called_once_with("t", "k", {"title": "Narrowed"})
 
     def test_draft_followup_requires_file(self):
         with self.assertRaises(SystemExit):

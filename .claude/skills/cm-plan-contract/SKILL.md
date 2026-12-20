@@ -21,7 +21,7 @@ task, which needs a machine-block revision not used before: an old revision retu
 
 ## Procedure
 
-1. **Own the task and pin context** (`__main__.py` `COMMANDS`, `LEASE_COMMANDS`). Task
+1. **Own the task and pin context** (`__main__.py` `COMMAND_RECORDS`). Task
    and outbox writes always need `--lease <lease>` from `turn-start` (v1: "Task and
    outbox mutations require"). During a turn, write JSON files under the temp directory
    (`orca.md` "Coordinator role guard").
@@ -166,7 +166,7 @@ opens the registry PR during a turn.
 
 Never answer a missing requirement by assumption, and do not record a plan around it: on
 a question or a HOLD, do not run `plan`. The task stays in `planning`. No command posts a
-free-form comment (`__main__.py` `COMMANDS`), so the question goes **through the manager
+free-form comment (`__main__.py` `COMMAND_RECORDS`), so the question goes **through the manager
 outbox** as a HANDOFF:
 
 1. `claim` first, with a real workspace, a `task/<slug>` branch without the issue

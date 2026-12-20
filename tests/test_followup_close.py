@@ -717,11 +717,11 @@ class ClosureCliTests(unittest.TestCase):
                                         "--lease", "L", *extra])
 
     def test_the_command_is_a_leased_live_github_write(self):
-        self.assertEqual(cli.COMMANDS["close-escalated-pr"], ("task", "token"))
-        self.assertIn("close-escalated-pr", cli.LEASE_COMMANDS)
+        with self.assertRaises(SystemExit), mock.patch("sys.stderr"):
+            cli.parser().parse_args(["close-escalated-pr", "T", "TOKEN"])
         self.assertFalse(self.parse(command="close-escalated-pr").live)
         self.assertTrue(self.parse("--live", command="close-escalated-pr").live)
-        self.assertIn("- `close-escalated-pr TASK TOKEN [--live] --lease LEASE`", cli.syntax_sheet())
+        self.assertIn("- `close-escalated-pr TASK TOKEN [--live]`", cli.syntax_sheet())
 
     def test_without_live_it_is_a_dry_run_listing_the_steps(self):
         task = {"id": "T", "phase": "done", "branch": "task/two", "output_commit": None,
@@ -733,6 +733,19 @@ class ClosureCliTests(unittest.TestCase):
         self.assertTrue(result["dry_run"])
         self.assertEqual(result["steps"], ["read escalated PR", "comment with follow-up link once",
                                            "close PR if open"])
+        manager.return_value.close_escalated_pr.assert_not_called()
+
+    def test_live_is_refused_before_a_client_exists_while_the_gates_are_closed(self):
+        task = {"id": "T", "phase": "done", "branch": "task/two", "output_commit": None,
+                "issue": {"repo_id": "example/repo", "identifier": "TEST-2"},
+                "followup_closure": {"closed": True}, "followup_of": {"task": "E"}}
+        with mock.patch.object(cli, "Manager") as manager, \
+                mock.patch.object(cli.github_app, "RepoApp") as client:
+            manager.return_value.task.return_value = task
+            with self.assertRaises(ContractError) as caught:
+                cli.run(self.parse("--live", command="close-escalated-pr"))
+        self.assertIn("Live GitHub writes are not enabled", str(caught.exception))
+        client.assert_not_called()
         manager.return_value.close_escalated_pr.assert_not_called()
 
     def test_a_task_without_a_followup_link_is_refused(self):
@@ -814,7 +827,7 @@ class CloseClientRepositoryTests(FollowupCloseFixture):
                                    token=self.followup_token, live=True)
         with mock.patch.object(cli.github_app, "RepoApp", side_effect=factory):
             with self.assertRaises(ContractError) as caught:
-                cli.github_writes(self.manager, self.registry, args)
+                cli.close_escalated_pr(self.manager, self.registry, args)
 
         self.assertIn("Follow-up repository differs from the escalated repository", str(caught.exception))
         self.assertEqual([(policy["url"], role) for policy, role in built],

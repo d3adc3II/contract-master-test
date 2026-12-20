@@ -50,7 +50,7 @@ a third standalone renewal is needed and report remaining work.
 
 If the lease is lost, stop manager/provider writes, call neither `handoff` nor
 `turn-end`, and save any returned not-sent receipt (Recovery) before stopping.
-Pass `--lease <lease>` to every command the sheet marks `--lease`. A task token never
+Pass `--lease <lease>` to every command in the sheet's first list. A task token never
 replaces it. Read-only commands take no lease.
 
 Do not write `.state/coordinator-turn-HANDOFF.md` or a local turn log: record
@@ -102,38 +102,49 @@ or the next precheck skips.
 Generated from `contract_master/__main__.py`; a test fails when they drift.
 
 <!-- command-sheet:start -->
+Need `--lease LEASE`:
+
+- `reconcile [--summary]`
+- `flush`
+- `flush-one`
+- `recover-not-sent FILE`
+- `export-handoffs`
+- `intake FILE`
+- `claim TASK OWNER WORKSPACE BRANCH`
+- `pin-context TASK TOKEN FILE`
+- `plan TASK TOKEN FILE`
+- `implementation TASK TOKEN FILE`
+- `verify TASK TOKEN FILE --verifier-output FILE`
+- `complete TASK TOKEN FILE [--workspace DIR]`
+- `draft-followup TASK TOKEN --file FILE`
+- `close-escalated-pr TASK TOKEN [--live]`
+- `handoff TASK TOKEN FILE`
+- `orca-receipt TASK TOKEN FILE`
+- `prepare-dispatch TASK TOKEN RUNNER [--live]`
+- `observe-head TASK TOKEN COMMIT`
+- `confirm-merge TASK TOKEN PR_URL`
+- `open-pr TASK TOKEN [--live]`
+- `codex-merge TASK TOKEN [--live]`
+- `release TASK TOKEN SETTLEMENT_EVIDENCE`
+- `supersede TASK TOKEN SETTLEMENT_EVIDENCE`
+- `settle-external TASK TOKEN FILE`
+- `review-refresh`
+- `review-scan`
+- `review-gap`
+- `review-verify KEY FILE`
+- `review-merge KEY [--live]`
+- `review-confirm KEY FILE [--workspace DIR]`
+
+Take no `--lease`:
+
 - `doctor`
-- `reconcile --lease LEASE [--summary]`
-- `flush --lease LEASE`
-- `flush-one --lease LEASE`
-- `recover-not-sent FILE --lease LEASE`
 - `validate-issue ISSUE`
 - `latest-handoff ISSUE`
-- `export-handoffs --lease LEASE`
-- `intake FILE --lease LEASE`
 - `inspect-checkout TASK WORKSPACE COMMIT`
 - `run-checks TARGET WORKSPACE COMMIT`
 - `show TASK`
 - `tasks [--issue ISSUE]`
 - `outbox-list`
-- `claim TASK OWNER WORKSPACE BRANCH --lease LEASE`
-- `pin-context TASK TOKEN FILE --lease LEASE`
-- `plan TASK TOKEN FILE --lease LEASE`
-- `implementation TASK TOKEN FILE --lease LEASE`
-- `verify TASK TOKEN FILE --lease LEASE`
-- `complete TASK TOKEN FILE --lease LEASE [--workspace DIR]`
-- `draft-followup TASK TOKEN --file FILE --lease LEASE`
-- `close-escalated-pr TASK TOKEN [--live] --lease LEASE`
-- `handoff TASK TOKEN FILE --lease LEASE`
-- `orca-receipt TASK TOKEN FILE --lease LEASE`
-- `prepare-dispatch TASK TOKEN RUNNER [--live] --lease LEASE`
-- `observe-head TASK TOKEN COMMIT --lease LEASE`
-- `confirm-merge TASK TOKEN PR_URL --lease LEASE`
-- `open-pr TASK TOKEN [--live] --lease LEASE`
-- `codex-merge TASK TOKEN [--live] --lease LEASE`
-- `release TASK TOKEN SETTLEMENT_EVIDENCE --lease LEASE`
-- `supersede TASK TOKEN SETTLEMENT_EVIDENCE --lease LEASE`
-- `settle-external TASK TOKEN FILE --lease LEASE`
 - `bundle COMMIT [--destination DIR]`
 - `antigravity-verify CHECKOUT PROMPT SCHEMA OUTPUT`
 - `codex-verify CHECKOUT PROMPT SCHEMA OUTPUT`
@@ -144,13 +155,7 @@ Generated from `contract_master/__main__.py`; a test fails when they drift.
 - `turn-check`
 - `turn-brief`
 - `preflight [--hold]`
-- `review-refresh --lease LEASE`
-- `review-scan --lease LEASE`
-- `review-gap --lease LEASE`
 - `review-list [--summary]`
 - `review-show KEY`
 - `review-inspect KEY WORKSPACE`
-- `review-verify KEY FILE --lease LEASE`
-- `review-merge KEY [--live] --lease LEASE`
-- `review-confirm KEY FILE --lease LEASE [--workspace DIR]`
 <!-- command-sheet:end -->
