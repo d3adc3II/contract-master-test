@@ -4,9 +4,15 @@ Runs the reads and the Linear/governance discovery a turn starts with, under its
 without Claude. Idle only when every rule holds; anything else, including an exception, is work.
 It never flushes, goes live, opens a PR or merges: `steps` offers no such call.
 """
+import json
+import os
+from pathlib import Path
+
 from .contracts import ContractError
 
 IDLE_EXIT = 3
+# Written by the automation's precheck (config/orca-automation.json), under the user's home.
+HELD_RESULT = ".local/state/contract-master/preflight-hold.json"
 # Governance phases a turn leaves alone: an `ineligible` record (for example `owner-merge`) is
 # merged by a person (docs/operations/coordinator-phases.md, Governance).
 NO_WORK = ("ineligible",)
@@ -66,3 +72,39 @@ def run(lease_api, steps, hold):
     finally:
         if not keep:
             lease_api.end(lease)
+
+
+def claim(lease_api, held):
+    """Take the precheck's held result once, and only while its lease is the live one (D3S-283).
+
+    The atomic rename gives the file to one session. The results stay in the renamed file.
+    """
+    held = Path(held)
+    taken = held.with_name("preflight-claimed.json")
+    try:
+        os.replace(held, taken)
+    except FileNotFoundError:
+        return _unclaimed("no precheck result")
+    try:
+        result = json.loads(taken.read_text())["result"]
+        lease, reason = result["lease"], result.get("reason")
+    except (ValueError, KeyError, TypeError):
+        lease = None
+    if not isinstance(lease, str):
+        taken.unlink()
+        return _unclaimed("no lease in the precheck result")
+    try:
+        with lease_api.store.transaction() as db:
+            lease_api.require(db, lease)
+    except ContractError:
+        taken.unlink()
+        return _unclaimed("the precheck's lease is no longer live")
+    except BaseException:
+        # For example a locked database: the lease may still be live, so let the turn claim again.
+        os.replace(taken, held)
+        raise
+    return {"claimed": True, "lease": lease, "reason": reason, "file": str(taken)}
+
+
+def _unclaimed(reason):
+    return {"claimed": False, "lease": None, "reason": reason, "file": None}

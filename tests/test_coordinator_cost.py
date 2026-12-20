@@ -128,8 +128,14 @@ class CoordinatorCostTests(unittest.TestCase):
             self.write(directory, "quoted", [
                 assistant("p3", usage(0, 10, 0), "python3 - <<'EOF'\nx = '&& python3 -m contract_master preflight'\nEOF"),
                 result("p3", "AssertionError: Lists differ\nFAILED (failures=1)")])
+            self.write(directory, "claimed", [
+                assistant("p4", usage(0, 10, 0), "python3 -m contract_master turn-claim"),
+                result("p4", '{"ok": true, "result": {"claimed": true, "lease": "0adf94c6bbd5c1b7651a0c3a"}}')])
+            self.write(directory, "unclaimed", [
+                assistant("p5", usage(0, 10, 0), "python3 -m contract_master turn-claim"),
+                result("p5", '{"ok": true, "result": {"claimed": false, "lease": null}}')])
             names = sorted(row["session"] for row in cost.sessions(Path(directory), limit=10))
-        self.assertEqual(names, ["backgrou", "idle"])
+        self.assertEqual(names, ["backgrou", "claimed", "idle"])
 
     def test_default_directory_follows_the_checkout_path(self):
         self.assertEqual(cost.default_directory(Path("/home/d3/orca/workspaces/Main/contract-master")).name,

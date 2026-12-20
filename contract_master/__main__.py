@@ -54,6 +54,7 @@ COMMANDS = {
     "antigravity-verify": ("checkout", "prompt", "schema", "output"),
     "codex-verify": ("checkout", "prompt", "schema", "output"),
     "turn-start": (),
+    "turn-claim": (),
     "turn-renew": ("lease",),
     "turn-end": ("lease",),
     "turn-check": (),
@@ -149,6 +150,8 @@ def run(args):
         lease = turns.TurnLease(Store(args.database))
         if command == "turn-start":
             return lease.start(args.minutes)
+        if command == "turn-claim":
+            return preflight.claim(lease, Path.home() / preflight.HELD_RESULT)
         if command == "turn-renew":
             return lease.renew(args.lease, args.minutes)
         return lease.end(args.lease) if command == "turn-end" else lease.check()

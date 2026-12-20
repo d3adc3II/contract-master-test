@@ -1,7 +1,7 @@
 # Coordinator turn
 
-First run `doctor`; stop on a blocker. If `~/.local/state/contract-master/preflight-hold.json`
-has a non-null `lease`, the precheck holds the turn: use that lease (`orca.md`), and do not rerun `turn-start`, `turn-brief`, `reconcile` or the review commands.
+First run `doctor`; stop on a blocker. Then run `turn-claim`. On `"claimed": true` use its `lease`
+and the preflight results in its `file`; do not rerun `turn-start`, `turn-brief`, `reconcile` or the review commands.
 Otherwise run `preflight --hold`. On `"idle": true` reply "Idle: nothing for the coordinator;
 use a chat session for anything else." and stop; on `"lease held"`, "A preflight or turn holds
 the lease; run again in about 10 minutes." and stop. If `preflight` fails, run the turn without it.
@@ -17,7 +17,7 @@ Before the first `worker-start` or `antigravity-verify` of a turn, run
 never the plugin copy. Run only from a clean `main` checkout.
 
 Claude plans and decides here; it never implements, commits or merges. Once
-`turn-start` succeeds, the guard hook refuses those actions until `turn-end`: a
+a turn holds the lease, the guard hook refuses those actions until `turn-end`: a
 refusal is a handoff signal, never route around it ("Coordinator role guard" in
 `orca.md`).
 
@@ -39,11 +39,11 @@ none.
 
 ## Lease
 
-Hold the lease for the whole turn: preflight's, or else `turn-start`'s; if refused,
+Hold the lease for the whole turn: claimed, preflight's or `turn-start`'s; if refused,
 stop and report.
 
 Aim to run `turn-renew <lease>` after 45 minutes without a committed leased write
-or successful renewal, even during read-only work. Count from `turn-start` at first.
+or successful renewal, even during read-only work. Count from `turn-start` or `turn-claim` at first.
 Renew before a step that could reach expiry; split or defer any step that could
 outlast a fresh 60-minute lease. On the first turn after merge, close out before
 a third standalone renewal is needed and report remaining work.
@@ -138,6 +138,7 @@ Generated from `contract_master/__main__.py`; a test fails when they drift.
 - `antigravity-verify CHECKOUT PROMPT SCHEMA OUTPUT`
 - `codex-verify CHECKOUT PROMPT SCHEMA OUTPUT`
 - `turn-start [--minutes N]`
+- `turn-claim`
 - `turn-renew LEASE [--minutes N]`
 - `turn-end LEASE`
 - `turn-check`

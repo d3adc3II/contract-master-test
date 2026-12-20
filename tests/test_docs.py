@@ -404,7 +404,7 @@ class TurnLeaseExtendDocsTests(unittest.TestCase):
         core = flat(read(CORE))
         self.assertIn("`turn-renew <lease>` after 45 minutes without a committed leased write "
                       "or successful renewal, even during read-only work", core)
-        self.assertIn("Count from `turn-start` at first", core)
+        self.assertIn("Count from `turn-start` or `turn-claim` at first", core)
         self.assertIn("Renew before a step that could reach expiry", core)
         self.assertIn("split or defer any step that could outlast a fresh 60-minute lease", core)
         self.assertIn("On the first turn after merge, close out before a third standalone renewal is needed", core)
@@ -552,7 +552,7 @@ class PreflightIdleSkipDocsTests(unittest.TestCase):
     def test_prompt_starts_with_preflight(self):
         core = flat(read(CORE))
         self.assertIn("First run `doctor`; stop on a blocker.", core)
-        self.assertIn("preflight-hold.json", core)
+        self.assertIn("`turn-claim`", core)
         self.assertLess(core.index("`doctor`"), core.index("docs/policies/context-and-security.md"))
         self.assertIn("Idle: nothing for the coordinator; use a chat session for anything else.", core)
         self.assertIn("A preflight or turn holds the lease; run again in about 10 minutes.", core)

@@ -104,6 +104,15 @@ class FollowupHookTests(unittest.TestCase):
         self.assertSilent(started() + ended() + started("s2"))
         self.assertWarns(started() + ended() + started("s2") + ended("e2"))
 
+    def test_turn_on_the_prechecks_lease_counts(self):
+        """D3S-283: a scheduled turn runs `turn-claim`, never `turn-start` or `preflight`."""
+        claim = call("c1", "python3 -m contract_master turn-claim")
+        claimed = [claim, result("c1", {"claimed": True, "lease": LEASE, "reason": "queued", "file": "/f"})]
+        refused = [claim, result("c1", {"claimed": False, "lease": None, "reason": "no live lease", "file": None})]
+        self.assertSilent(claimed + [prompt()])
+        self.assertWarns(claimed + ended() + [prompt()])
+        self.assertSilent(refused + ended() + [prompt()])
+
     def test_chained_turn_end_counts(self):
         events = started() + [call("e1", "python3 -m contract_master flush --lease L && "
                                          "python3 -m contract_master turn-end L"),

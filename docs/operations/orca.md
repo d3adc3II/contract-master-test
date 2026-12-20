@@ -87,8 +87,8 @@ turn. Reconcile alone takes 7 to 8 minutes (preflight took 447 s on 2026-12-13),
 precheck timeout is 600 s (Orca allows at most 600 s). A precheck that times out skips the
 tick, which Ops watch reports as a missed coordinator run; the fix is a faster
 reconcile (Beads `contract-master-cu9`). A turn,
-scheduled or manual ("Run now" skips the precheck), starts with `preflight --hold`
-and stops at once when it is idle.
+scheduled or manual ("Run now" skips the precheck), starts with `turn-claim`, then
+`preflight --hold` when nothing was claimed, and stops at once when it is idle.
 
 Scheduled runs inherit no 1Password session. `open-pr`, `codex-merge` and
 `review-merge --live` read the
@@ -134,8 +134,8 @@ left by a crashed turn, wait for it to expire rather than deleting it.
 
 The same settings file runs `python3 -m contract_master.followup_hook` on every
 `UserPromptSubmit`. When the session's transcript shows a successful `turn-end` (its
-result says `"released": true`) after a `turn-start` that got the lease, and no later
-`turn-start`, the person sees a warning to start a new session or run `/clear` (or
+result says `"released": true`) after a `turn-start`, `turn-claim` or `preflight` that
+opened the turn, and none of them later, the person sees a warning to start a new session or run `/clear` (or
 `/compact` or `/effort low` before a small clean-up), and Claude gets one line saying
 the same. It only warns: the prompt always runs, and any error exits 0 with no output.
 A grep, a quoted command or a refused call does not count, so chat sessions are not
@@ -147,8 +147,16 @@ The precheck ends with `preflight --hold` (D3S-266, [plan](../plans/preflight-pr
 It deletes the old `~/.local/state/contract-master/preflight-hold.json` first, then writes the
 new result to a `.part` file and renames it, so a reader never sees partial JSON. Idle (exit 3)
 fails the precheck, so no turn starts, and `preflight` releases the lease itself. Work keeps the
-lease and starts the turn, which uses the file's `lease`, `brief`, `reconcile`, `gaps`, `scan` and
-`reviews` instead of rerunning them. A turn that never finishes leaves its lease to expire 60
+lease and starts the turn.
+
+The turn runs `turn-claim` (D3S-283, [plan](../plans/precheck-lease-claim.md)), which
+renames the file to `preflight-claimed.json`, so only one session gets it, and refuses a
+lease that is no longer live. On `"claimed": true` the turn uses the claimed file's `brief`,
+`reconcile`, `gaps`, `scan` and `reviews` instead of rerunning them; otherwise it runs
+`preflight --hold`. "Run now" skips the precheck, so a manual run usually claims nothing.
+Orca marks a manual run `completed` at the agent's first pause, so its saved output can stop
+at "preflight is running" although the session finishes later: read the session's terminal
+or transcript for the outcome. A turn that never finishes leaves its lease to expire 60
 minutes after its last leased write, which can block the next tick for up to an hour. The
 precheck timeout is Orca's 600 s cap; measure the work path on ntnsg-rh3 before a live edit.
 
