@@ -129,8 +129,9 @@ class WiringTests(unittest.TestCase):
     """The merged-commit rerun and the docs use the sandboxed commands (D3S-154)."""
     def test_run_check_commands_are_read_only_and_on_the_sheet(self):
         from contract_master import __main__ as cli
-        self.assertEqual(cli.COMMANDS["run-checks"], ("target", "workspace", "commit"))
-        self.assertNotIn("run-checks", cli.LEASE_COMMANDS)
+        args = cli.parser().parse_args(["run-checks", "T", "W", "C"])
+        self.assertEqual((args.target, args.workspace, args.commit), ("T", "W", "C"))
+        self.assertFalse(hasattr(args, "lease"))
         self.assertIn("- `run-checks TARGET WORKSPACE COMMIT`", cli.syntax_sheet())
 
     def test_docs_say_checks_are_sandboxed_and_fail_closed(self):

@@ -228,8 +228,7 @@ class PreflightCliTests(unittest.TestCase):
 
     def test_cli_registers_preflight(self):
         from contract_master import __main__ as cli
-        self.assertIn("preflight", cli.COMMANDS)
-        self.assertNotIn("preflight", cli.LEASE_COMMANDS)
+        self.assertFalse(hasattr(cli.parser().parse_args(["preflight"]), "lease"))
         self.assertTrue(cli.parser().parse_args(["preflight", "--hold"]).hold)
         self.assertFalse(cli.parser().parse_args(["preflight"]).hold)
 
@@ -340,7 +339,9 @@ class PreflightCliTests(unittest.TestCase):
                 mock.patch.object(cli, "review_gap", return_value={"gaps": []}), \
                 mock.patch.object(cli, "review_scan", return_value={"records": []}), \
                 mock.patch.object(cli.Outbox, "flush_all", refuse), mock.patch.object(cli.Outbox, "flush_one", refuse), \
-                mock.patch.object(cli, "github_writes", refuse), mock.patch.object(cli, "review_merge", refuse):
+                mock.patch.object(cli, "live_github_write", refuse), mock.patch.object(cli, "open_pr", refuse), \
+                mock.patch.object(cli, "codex_merge", refuse), mock.patch.object(cli, "close_escalated_pr", refuse), \
+                mock.patch.object(cli, "review_merge", refuse):
             result = cli.run(args)
         self.assertEqual((result["idle"], result["reason"], result["lease"]), (True, None, None))
         self.assertTrue(TurnLease(Store(self.database)).check()["free"])

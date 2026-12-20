@@ -717,11 +717,11 @@ class ClosureCliTests(unittest.TestCase):
                                         "--lease", "L", *extra])
 
     def test_the_command_is_a_leased_live_github_write(self):
-        self.assertEqual(cli.COMMANDS["close-escalated-pr"], ("task", "token"))
-        self.assertIn("close-escalated-pr", cli.LEASE_COMMANDS)
+        with self.assertRaises(SystemExit), mock.patch("sys.stderr"):
+            cli.parser().parse_args(["close-escalated-pr", "T", "TOKEN"])
         self.assertFalse(self.parse(command="close-escalated-pr").live)
         self.assertTrue(self.parse("--live", command="close-escalated-pr").live)
-        self.assertIn("- `close-escalated-pr TASK TOKEN [--live] --lease LEASE`", cli.syntax_sheet())
+        self.assertIn("- `close-escalated-pr TASK TOKEN [--live]`", cli.syntax_sheet())
 
     def test_without_live_it_is_a_dry_run_listing_the_steps(self):
         task = {"id": "T", "phase": "done", "branch": "task/two", "output_commit": None,
@@ -814,7 +814,7 @@ class CloseClientRepositoryTests(FollowupCloseFixture):
                                    token=self.followup_token, live=True)
         with mock.patch.object(cli.github_app, "RepoApp", side_effect=factory):
             with self.assertRaises(ContractError) as caught:
-                cli.github_writes(self.manager, self.registry, args)
+                cli.close_escalated_pr(self.manager, self.registry, args)
 
         self.assertIn("Follow-up repository differs from the escalated repository", str(caught.exception))
         self.assertEqual([(policy["url"], role) for policy, role in built],

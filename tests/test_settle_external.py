@@ -216,8 +216,7 @@ class SettleExternalTests(WorkflowFixture):
 
 class CliTests(WorkflowFixture):
     def test_cli_requires_lease(self):
-        from contract_master.__main__ import LEASE_COMMANDS, parser
-        self.assertIn("settle-external", LEASE_COMMANDS)
+        from contract_master.__main__ import parser
         with self.assertRaises(SystemExit), mock.patch("sys.stderr"):
             parser().parse_args(["settle-external", "task-x", "token", "evidence.json"])
 

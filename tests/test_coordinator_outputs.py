@@ -1,4 +1,5 @@
 """Bounded, read-only coordinator outputs (docs/plans/coordinator-token-reduction.md, Phase 2)."""
+import argparse
 import json
 import os
 import stat
@@ -95,9 +96,9 @@ class ReadOnlyCliTests(unittest.TestCase):
         self.assertLessEqual(len(rows[0]["body"]), 200)
 
     def test_read_only_commands_take_no_lease(self):
-        for name in ("tasks", "outbox-list", "latest-handoff"):
-            self.assertIn(name, cli.COMMANDS)
-            self.assertNotIn(name, cli.LEASE_COMMANDS)
+        for words in (["tasks"], ["outbox-list"], ["latest-handoff", "D3S-1"]):
+            with self.subTest(command=words[0]):
+                self.assertFalse(hasattr(cli.parser().parse_args(words), "lease"))
 
 
 class ReviewListSummaryTests(unittest.TestCase):
@@ -149,14 +150,47 @@ class ReviewListSummaryTests(unittest.TestCase):
 
 
 class SyntaxSheetTests(unittest.TestCase):
+    """The sheet is all the coordinator sees of the parser, so it must leave nothing out."""
+
+    def setUp(self):
+        leased, unleased = cli.syntax_sheet().split("Take no `--lease`:\n")
+        self.assertTrue(leased.startswith("Need `--lease LEASE`:\n"))
+        self.leased, self.unleased = self.lines(leased), self.lines(unleased)
+
+    @staticmethod
+    def lines(text):
+        return {line.strip("- `").split()[0]: line.strip("- `")
+                for line in text.splitlines() if line.startswith("- `")}
+
+    @staticmethod
+    def subparsers():
+        actions = cli.parser()._actions
+        return next(action for action in actions if isinstance(action, argparse._SubParsersAction)).choices
+
     def test_every_sheet_line_parses_with_its_options(self):
-        lines = cli.syntax_sheet().splitlines()
-        self.assertEqual(len(lines), len(cli.COMMANDS))
-        for line in lines:
-            words = line.strip("- `").replace("[", "").replace("]", "").split()
-            with self.subTest(line=line):
-                args = cli.parser().parse_args(["5" if word == "N" else word for word in words])
-                self.assertEqual(args.command, words[0])
+        for leased, lines in ((True, self.leased), (False, self.unleased)):
+            for name, line in lines.items():
+                words = ["5" if word == "N" else word for word in line.replace("[", "").replace("]", "").split()]
+                with self.subTest(line=line):
+                    args = cli.parser().parse_args(words + (["--lease", "L"] if leased else []))
+                    self.assertEqual(args.command, name)
+
+    def test_the_sheet_names_every_command_option_and_lease_need(self):
+        self.assertEqual({**self.leased, **self.unleased}.keys(), self.subparsers().keys())
+        for name, command in self.subparsers().items():
+            options = {flag: action.required for action in command._actions
+                       for flag in action.option_strings if flag not in ("-h", "--help")}
+            with self.subTest(command=name):
+                self.assertEqual("--lease" in options, name in self.leased)
+                line = {**self.unleased, **self.leased}[name]
+                for flag, required in options.items():
+                    if flag != "--lease":
+                        self.assertIn((" " if required else " [") + flag, line)
+
+    def test_a_command_record_must_state_its_lease_need(self):
+        with self.assertRaises(TypeError) as caught:
+            cli.Command("new-command", ("task",), handler=lambda call: None)
+        self.assertIn("lease", str(caught.exception))
 
 
 class ReconcileSummaryTests(unittest.TestCase):

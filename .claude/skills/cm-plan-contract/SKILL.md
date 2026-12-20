@@ -21,7 +21,7 @@ task, which needs a machine-block revision not used before: an old revision retu
 
 ## Procedure
 
-1. **Own the task and pin context** (`__main__.py` `COMMANDS`, `LEASE_COMMANDS`). Task
+1. **Own the task and pin context** (`__main__.py` `COMMAND_RECORDS`). Task
    and outbox writes always need `--lease <lease>` from `turn-start` (v1: "Task and
    outbox mutations require"). During a turn, write JSON files under the temp directory
    (`orca.md` "Coordinator role guard").

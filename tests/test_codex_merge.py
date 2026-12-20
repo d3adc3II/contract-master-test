@@ -1,6 +1,6 @@
 import argparse
-from contract_master import github_app
-from contract_master.__main__ import github_writes
+from unittest import mock
+from contract_master import __main__ as cli, github_app
 from contract_master.contracts import ContractError, ProviderError
 from support import WorkflowFixture, FakeApp, FakeReader, A, B, C
 
@@ -301,10 +301,25 @@ class CommandTests(WorkflowFixture):
 
     def test_dry_run_reports_without_writes_and_live_needs_gates(self):
         self.start(); self.implement()
-        for command in ("open-pr", "codex-merge"):
-            result = github_writes(self.manager, self.registry, self.args(command))
+        for command, handler in (("open-pr", cli.open_pr), ("codex-merge", cli.codex_merge)):
+            result = handler(self.manager, self.registry, self.args(command))
             self.assertTrue(result["dry_run"])
             self.assertTrue(result["blockers"])
             with self.assertRaises(ContractError):
-                github_writes(self.manager, self.registry, self.args(command, live=True))
+                handler(self.manager, self.registry, self.args(command, live=True))
         self.assertNotIn("pull_request", self.manager.task(self.task_id))
+
+    def test_each_closed_gate_alone_stops_a_live_write_before_a_client_exists(self):
+        self.start(); self.implement()
+        repo = self.registry["repositories"]["example/repo"]
+        gates = {"automation": (False, True, []), "audit": (True, False, []), "blocker": (True, True, ["no App"])}
+        for command, handler in (("open-pr", cli.open_pr), ("codex-merge", cli.codex_merge)):
+            for gate, (automation, audited, problems) in gates.items():
+                self.registry["automation_enabled"], repo["merge_gate_audited"] = automation, audited
+                with self.subTest(command=command, gate=gate), \
+                        mock.patch.object(cli.github_app, "problems", return_value=problems), \
+                        mock.patch.object(cli.github_app, "RepoApp") as client:
+                    with self.assertRaises(ContractError) as caught:
+                        handler(self.manager, self.registry, self.args(command, live=True))
+                    self.assertIn("Live GitHub writes are not enabled", str(caught.exception))
+                    client.assert_not_called()

@@ -1,8 +1,7 @@
-import argparse
+import contextlib
+import io
 import json
-import tempfile
 import unittest
-from pathlib import Path
 
 from contract_master import __main__ as cli
 from contract_master.contracts import ContractError, ROOT, validate
@@ -289,16 +288,11 @@ class VerifySeverityTests(WorkflowFixture):
 
 class VerifyCliTests(unittest.TestCase):
     def test_verify_refuses_without_the_verifier_output(self):
-        with tempfile.TemporaryDirectory() as temp:
-            registry = Path(temp) / "registry.json"
-            registry.write_text(json.dumps({"repositories": {}}))
-            args = argparse.Namespace(command="verify", registry=str(registry),
-                                      database=str(Path(temp) / "manager.sqlite3"), task="task",
-                                      token="token", file=str(Path(temp) / "result.json"),
-                                      verifier_output=None, lease=None)
-            with self.assertRaises(ContractError) as caught:
-                cli.run(args)
-        self.assertIn("--verifier-output", str(caught.exception))
+        words = ["verify", "task", "token", "result.json", "--lease", "l"]
+        with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()) as usage:
+            cli.parser().parse_args(words)
+        self.assertIn("--verifier-output", usage.getvalue())
+        self.assertEqual(cli.parser().parse_args(words + ["--verifier-output", "out.json"]).verifier_output, "out.json")
 
 
 class GovernanceFindingTests(unittest.TestCase):
