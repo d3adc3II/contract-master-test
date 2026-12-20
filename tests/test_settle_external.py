@@ -3,9 +3,9 @@ from unittest import mock
 
 import json
 
-from contract_master.contracts import ContractError
-from contract_master.github import GitHub
-from support import B, C, FakeApp, FakeReader, WorkflowFixture
+from contract_master.contracts import ContractError, ProviderError
+from contract_master import github
+from support import B, C, FakeApp, WorkflowFixture
 
 REPO = "https://github.com/example/repo"
 PULL = "repos/example/repo/pulls/12"
@@ -13,7 +13,7 @@ ISSUE = "repos/example/repo/issues/12"
 
 
 def pull_payload(**changes):
-    payload = {"number": 12, "state": "closed", "merged": True, "merged_by": {"login": "d3adc3II", "type": "User"},
+    payload = {"number": 12, "state": "closed", "merged": True, "base": {"ref": "main"}, "merged_by": {"login": "d3adc3II", "type": "User"},
                "head": {"sha": B}, "merge_commit_sha": C, "closed_at": "2026-12-05T10:00:00Z"}
     payload.update(changes)
     return payload
@@ -26,8 +26,7 @@ class PullFactsTests(unittest.TestCase):
         def api(path):
             requested.append(path)
             return paths[path]
-        with mock.patch.object(GitHub, "api", side_effect=api):
-            return GitHub().pull_facts(REPO, 12), requested
+        return github.RepoReads(REPO, api).pull_facts(12), requested
 
     def test_merged_pull_facts(self):
         facts, _ = self.facts({PULL: pull_payload(), ISSUE: {"closed_by": {"login": "d3adc3II"}}})
@@ -68,7 +67,7 @@ class SettleExternalTests(WorkflowFixture):
 
     def settle(self, evidence=None, reader=None):
         return self.manager.settle_external(self.task_id, self.token, evidence or self.evidence(),
-                                            reader or FakeReader(self.app))
+                                            reader or self.app.get)
 
     def outbox(self):
         with self.manager.store.transaction(write=False) as db:
@@ -186,14 +185,22 @@ class SettleExternalTests(WorkflowFixture):
         self.awaiting()
         manager, task_id = self.manager, self.task_id
 
-        class TakeoverReader(FakeReader):
-            def pull_facts(self, repo, number):
-                with manager.store.transaction() as db:
-                    db.execute("DELETE FROM ownership WHERE task=?", (task_id,))
-                return super().pull_facts(repo, number)
+        def takeover(path):
+            with manager.store.transaction() as db:
+                db.execute("DELETE FROM ownership WHERE task=?", (task_id,))
+            return self.app.get(path)
         before = self.outbox()
         with self.assertRaises(ContractError):
-            self.settle(reader=TakeoverReader(self.app))
+            self.settle(reader=takeover)
+        self.assertEqual(self.manager.task(self.task_id)["phase"], "awaiting_review")
+        self.assertEqual(self.outbox(), before)
+
+    def test_unreadable_pull_settles_nothing(self):
+        self.awaiting()
+        self.app.pulls[1]["head"] = None
+        before = self.outbox()
+        with self.assertRaisesRegex(ProviderError, "unreadable"):
+            self.settle()
         self.assertEqual(self.manager.task(self.task_id)["phase"], "awaiting_review")
         self.assertEqual(self.outbox(), before)
 
@@ -210,7 +217,7 @@ class SettleExternalTests(WorkflowFixture):
         self.awaiting()
         unleased = Manager(self.database, self.registry)
         with self.assertRaises(ContractError):
-            unleased.settle_external(self.task_id, self.token, self.evidence(), FakeReader(self.app))
+            unleased.settle_external(self.task_id, self.token, self.evidence(), self.app.get)
         self.assertEqual(self.manager.task(self.task_id)["phase"], "awaiting_review")
 
 
@@ -235,9 +242,9 @@ class CliTests(WorkflowFixture):
                  "merge_commit_sha": C, "closed_at": "2026-12-05T10:00:00Z"}
         args = parser().parse_args(["--registry", str(registry), "--database", str(self.database), "settle-external",
                                     self.task_id, self.token, str(evidence), "--lease", self.lease])
-        with mock.patch.object(GitHub, "pull_facts", return_value=facts) as read:
+        with mock.patch.object(github.RepoReads, "pull_facts", return_value=facts) as read:
             self.assertEqual(run(args)["github"]["merged_by"], "person")
-        read.assert_called_once_with("https://github.com/example/repo", 1)
+        read.assert_called_once_with(1)
         self.assertEqual(self.manager.task(self.task_id)["phase"], "superseded")
 
 

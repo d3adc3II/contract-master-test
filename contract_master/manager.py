@@ -591,7 +591,7 @@ class Manager:
         # Provider reads can outlast the lease even though the SQLite lock prevents takeover.
         self.store.authorize(db)
 
-    def codex_merge(self, task_id, token, app, reader, clock=time.monotonic, sleep=time.sleep):
+    def codex_merge(self, task_id, token, app, get, clock=time.monotonic, sleep=time.sleep):
         """Codex checks, approves and merges the exact verified commit, then the read-only gate confirms it.
 
         Returns the provider receipt, or {"waiting": True, "reason": ...} when checks had not
@@ -608,21 +608,22 @@ class Manager:
         author = verification["author"]
         summary = author.capitalize() + " verified " + commit + " for " + task_id + ". " + verification["diff_evidence"]
         hooks = _TaskMergeHooks(self, task_id, token, app, pull_request["number"], commit, task["policy"])
-        result = merging.run(app, reader, hooks, repo_url=task["policy"]["url"], number=pull_request["number"],
+        result = merging.run(app, github.RepoReads(task["policy"]["url"], get), hooks, number=pull_request["number"],
                              head=commit, identity=task["policy"].get("merge_identity"), author=author,
                              summary=summary, clock=clock, sleep=sleep)
         if result["outcome"] == "waiting":
             return {"waiting": True, "reason": result["reason"]}
         self._merge_step(task_id, token, "merged", commit)
-        return self.confirm_merge(task_id, token, reader, pull_request["url"])
+        return self.confirm_merge(task_id, token, get, pull_request["url"])
 
-    def confirm_merge(self, task_id, token, provider, pr_url):
-        # Provider is selected by trusted coordinator configuration, never by issue/worker output.
+    def confirm_merge(self, task_id, token, get, pr_url):
+        # The read adapter is selected by trusted coordinator configuration, never by issue/worker output.
         task = self.task(task_id)
         repo = task["policy"]
         if not repo.get("merge_identity"):
             raise ContractError("Codex merge identity is not configured for this repository")
-        receipt = provider.confirm(repo["url"], pr_url, task["output_commit"], repo["merge_identity"])
+        receipt = github.confirm(github.RepoReads(repo["url"], get), pr_url, task["output_commit"],
+                                 repo["merge_identity"])
         required = set(MERGE_FIELDS) | {"evidence"}
         if set(receipt) != required or not all(isinstance(v, str) and v for v in receipt.values()):
             raise ContractError("Provider merge receipt is incomplete")
@@ -901,7 +902,7 @@ class Manager:
             db.execute("DELETE FROM ownership WHERE task=?", (task_id,))
         return self.reconsider()
 
-    def settle_external(self, task_id, token, evidence, reader):
+    def settle_external(self, task_id, token, evidence, get):
         """Settle a task whose work a person merged or closed outside the manager, never as Done."""
         keys = {"task_id", "pr_url", "state", "actor", "head_sha", "reason"}
         if (not isinstance(evidence, dict) or set(evidence) != keys
@@ -911,9 +912,8 @@ class Manager:
             raise ContractError("Settlement evidence needs state merged or closed and a full head commit")
         with self.store.transaction(write=False) as db:
             task = self._settleable(db, task_id, token, evidence)
-        repo_url = task["policy"]["url"]
-        number = int(evidence["pr_url"].rsplit("/", 1)[1])
-        facts = reader.pull_facts(repo_url, number)
+        reads = github.RepoReads(task["policy"]["url"], get)
+        facts = reads.pull_facts(github.pr_number(reads, evidence["pr_url"]))
         if evidence["state"] == "merged":
             agrees = facts["merged"] and facts["merged_by"] == evidence["actor"]
         else:
@@ -937,9 +937,10 @@ class Manager:
             raise ContractError("Settlement evidence names another task")
         if task["blocked"] != "Issue is closed":
             raise ContractError("Only a task whose issue is closed can settle outside the manager")
-        repo = github._repo(task["policy"]["url"])
-        if not re.fullmatch(r"https://github.com/" + re.escape(repo) + r"/pull/[1-9][0-9]*", evidence["pr_url"]):
-            raise ContractError("PR must belong to the registered repository")
+        try:
+            github.pr_number(github.RepoReads(task["policy"]["url"], None), evidence["pr_url"])
+        except ContractError:
+            raise ContractError("PR must belong to the registered repository") from None
         own = (task.get("pull_request") or {}).get("url")
         if own and own != evidence["pr_url"]:
             raise ContractError("Settlement evidence must name the task's own PR")

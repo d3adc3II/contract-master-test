@@ -2,17 +2,17 @@
 
 Keys are read from 1Password at call time and only ever held in memory. Tokens and
 keys never appear in argv, files, error messages or return values. The read-only
-merge gate stays in github.py.
+merge gate and every read that needs no App stay in github.py.
 """
 import base64
 import json
 import os
-import re
 import subprocess
 import time
 import urllib.error
 import urllib.request
 from .contracts import ContractError, ProviderError
+from .github import repo_name
 
 API = "https://api.github.com"
 CHECK_NAME = "codex-verification"
@@ -38,13 +38,6 @@ class GitHubWriteError(ProviderError):
     def __init__(self, status, message):
         super().__init__("GitHub write failed (" + str(status) + "): " + message)
         self.status = status
-
-
-def repo_name(url):
-    match = re.fullmatch(r"https://github.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+?)(?:\.git)?", url)
-    if not match:
-        raise ContractError("Only registered GitHub repositories supported by this adapter")
-    return match[1]
 
 
 def base_branch(policy):

@@ -16,7 +16,7 @@ from contract_master.outbox import BeforeSendError
 from contract_master.store import Store
 
 import test_followup_draft as followup_tests
-from support import B, C, FakeApp, FakeReader
+from support import B, C, FakeApp, merged_get
 
 PR_URL = "https://github.com/example/repo/pull/8"
 ESCALATED_URL = "https://github.com/example/repo/pull/7"
@@ -146,7 +146,7 @@ class FollowupCloseFixture(followup_tests.FollowupFixture):
                         "checks": self.checks(head), "corrections": [],
                         "diff_evidence": "git diff base..output reviewed independently"}
         self.manager.verify(self.followup_id, self.followup_token, verification)
-        provider = MergedProvider(merged)
+        provider = merged_get(head, merged)
         self.manager.confirm_merge(self.followup_id, self.followup_token, provider, PR_URL)
         return PR_URL
 
@@ -186,15 +186,6 @@ class FollowupCloseFixture(followup_tests.FollowupFixture):
     def followup_rows(self):
         with self.manager.store.transaction(write=False) as db:
             return [dict(row) for row in db.execute("SELECT * FROM followups ORDER BY issue")]
-
-
-class MergedProvider:
-    def __init__(self, merged):
-        self.merged = merged
-
-    def confirm(self, repo, url, commit, identity):
-        return {"accepted_commit": commit, "merged_commit": self.merged, "reviewer": "codex-bot[bot]",
-                "merger": "codex-bot[bot]", "pr_url": url, "evidence": "Fake provider merge receipt"}
 
 
 class LinkingTests(FollowupCloseFixture):
@@ -590,7 +581,7 @@ class CloseEscalatedPrTests(FollowupCloseFixture):
         with self.assertRaises(ContractError) as caught:
             self.manager.settle_external(self.task_id, self.token, {
                 "task_id": self.task_id, "pr_url": ESCALATED_URL, "state": "merged",
-                "actor": "person", "head_sha": self.esc, "reason": "Merged by hand"}, FakeReader(app))
+                "actor": "person", "head_sha": self.esc, "reason": "Merged by hand"}, app.get)
         self.assertIn("Invalid phase: escalated", str(caught.exception))
         self.assertEqual(app.writes, [])
 

@@ -4,84 +4,13 @@ from unittest import mock
 
 from contract_master import github, github_app, merging
 from contract_master.contracts import ContractError, ProviderError
-from contract_master.github import GitHub
-from support import B, C, FakeApp, FakeReader
+from support import B, C, FakeApp
 
 REPO = "https://github.com/example/repo"
 
 
 def run(id_, name, status="completed", conclusion="success"):
     return {"id": id_, "name": name, "status": status, "conclusion": conclusion, "head_sha": B}
-
-
-class ChecksReaderTests(unittest.TestCase):
-    def read(self, pages, statuses):
-        def api(path):
-            if "/status?" in path:
-                return {"statuses": statuses}
-            page = int(path.rsplit("page=", 1)[1])
-            return {"check_runs": pages[page - 1] if page <= len(pages) else []}
-        with mock.patch.object(GitHub, "api", staticmethod(api)):
-            return GitHub().checks(REPO, B)
-
-    def test_reads_every_page_of_check_runs(self):
-        first = [run(i, "lint-" + str(i)) for i in range(100)]
-        second = [run(200, "tests", conclusion="failure")]
-        self.assertEqual(self.read([first, second], []), {"pending": [], "failed": ["tests"]})
-
-    def test_check_runs_stop_at_the_page_cap(self):
-        full_page = {"check_runs": [run(i, "lint") for i in range(100)]}
-        pages = [full_page, full_page, {"check_runs": []}, {"statuses": []}]
-        with mock.patch.object(github, "MAX_PAGES", 2):
-            with mock.patch.object(GitHub, "api", side_effect=pages) as api:
-                with self.assertRaises(ProviderError):
-                    GitHub().checks(REPO, B)
-        endpoint = "repos/example/repo/commits/" + B + "/check-runs?per_page=100&page="
-        self.assertEqual(api.call_args_list, [mock.call(endpoint + "1"), mock.call(endpoint + "2")])
-
-    def test_only_the_latest_run_per_name_counts(self):
-        runs = [run(1, "tests", conclusion="failure"), run(2, "tests")]
-        self.assertEqual(self.read([runs], []), {"pending": [], "failed": []})
-        runs = [run(2, "tests", conclusion="failure"), run(1, "tests")]
-        self.assertEqual(self.read([runs], []), {"pending": [], "failed": ["tests"]})
-
-    def test_in_progress_run_is_pending(self):
-        runs = [run(1, "tests", status="in_progress", conclusion=None)]
-        self.assertEqual(self.read([runs], []), {"pending": ["tests"], "failed": []})
-
-    def test_commit_statuses_count(self):
-        statuses = [{"context": "ci/legacy", "state": "error"}, {"context": "review", "state": "pending"},
-                    {"context": "ok", "state": "success"}]
-        self.assertEqual(self.read([[]], statuses), {"pending": ["review"], "failed": ["ci/legacy"]})
-
-    def test_failed_conclusions(self):
-        names = ["failure", "cancelled", "timed_out", "action_required", "startup_failure"]
-        runs = [run(i, name, conclusion=name) for i, name in enumerate(names)]
-        runs += [run(10, "neutral", conclusion="neutral"), run(11, "skipped", conclusion="skipped")]
-        self.assertEqual(self.read([runs], []), {"pending": [], "failed": sorted(names)})
-
-    def test_refuses_unregistered_repository_url(self):
-        with self.assertRaises(ContractError):
-            GitHub().checks("https://example.com/repo", B)
-
-
-class RequiredChecksReaderTests(unittest.TestCase):
-    def read(self, rules, branch):
-        def api(path):
-            return rules if "/rules/branches/" in path else branch
-        with mock.patch.object(GitHub, "api", staticmethod(api)):
-            return GitHub().required_checks(REPO, "main")
-
-    def test_union_of_rulesets_and_branch_protection(self):
-        rules = [{"type": "deletion"},
-                 {"type": "required_status_checks", "parameters": {"required_status_checks": [
-                     {"context": "unit (3.9)", "integration_id": 1}, {"context": "codex-verification"}]}}]
-        branch = {"protected": True, "protection": {"required_status_checks": {
-            "contexts": ["unit (3.9)", "lint"]}}}
-        self.assertEqual(self.read(rules, branch), ["codex-verification", "lint", "unit (3.9)"])
-
-    def test_unprotected_branch_has_none(self):
-        self.assertEqual(self.read([], {"protected": False}), [])
 
 
 class FakeDoubleTests(unittest.TestCase):
@@ -91,7 +20,7 @@ class FakeDoubleTests(unittest.TestCase):
         app.runs.append(dict(run(50, "tests", conclusion="failure")))
         app.statuses.append({"context": "legacy", "state": "pending", "sha": B})
         app.statuses.append({"context": "other", "state": "failure", "sha": "c" * 40})
-        self.assertEqual(FakeReader(app).checks(REPO, B), {"pending": ["legacy"], "failed": ["tests"]})
+        self.assertEqual(github.RepoReads(REPO, app.get).checks(B), {"pending": ["legacy"], "failed": ["tests"]})
         self.assertEqual(app.runs[0]["name"], "codex-verification")
 
     def test_fake_pull_defaults_to_clean(self):
@@ -159,7 +88,7 @@ class RunTests(unittest.TestCase):
             self.on_sleep(self.sleeps)
 
     def run_merge(self):
-        return merging.run(self.app, FakeReader(self.app), self.hooks, repo_url=REPO, number=1, head=B,
+        return merging.run(self.app, github.RepoReads(REPO, self.app.get), self.hooks, number=1, head=B,
                            identity=IDENTITY, author="antigravity", summary="verified",
                            clock=self.clock, sleep=self.sleep)
 

@@ -3,7 +3,7 @@ import unittest
 from contract_master import phases
 from contract_master.contracts import ContractError
 from contract_master.store import Store
-from support import FakeApp, FakeReader, WorkflowFixture, B, C
+from support import FakeApp, WorkflowFixture, B, C, merged_get
 
 PHASES = ("planning", "ready", "implementing", "verifying", "rework", "awaiting_review", "done", "escalated", "superseded")
 
@@ -35,17 +35,11 @@ ALLOWED = {
 DENIAL = {"claim": "Task is settled", "draft_followup": "Only an escalated task"}
 
 
-class MergedProvider:
-    def confirm(self, repo, url, commit, identity):
-        return {"accepted_commit": commit, "merged_commit": C, "reviewer": "codex-bot[bot]", "merger": "codex-bot[bot]",
-                "pr_url": url, "evidence": "Fake provider: Codex approval and merge on exact head"}
-
-
 class PhaseGateTests(WorkflowFixture):
     def operations(self):
         tid, tok = self.task_id, self.token
         m = self.manager
-        url = "https://example.invalid/pull/1"
+        url = "https://github.com/example/repo/pull/1"
         return {
             "claim": lambda: m.claim(tid, "coordinator", self.root / "workspace", "task/one"),
             "pin_context": lambda: m.pin_context(tid, tok, self.reference),
@@ -55,8 +49,8 @@ class PhaseGateTests(WorkflowFixture):
             "verify": lambda: m.verify(tid, tok, self.verification()),
             "observe_head": lambda: m.observe_head(tid, tok, C),
             "open_pr": lambda: m.open_pr(tid, tok, FakeApp()),
-            "codex_merge": lambda: m.codex_merge(tid, tok, FakeApp(), FakeReader(FakeApp())),
-            "confirm_merge": lambda: m.confirm_merge(tid, tok, MergedProvider(), url),
+            "codex_merge": lambda: m.codex_merge(tid, tok, FakeApp(), FakeApp().get),
+            "confirm_merge": lambda: m.confirm_merge(tid, tok, merged_get(lambda: m.task(tid)["output_commit"]), url),
             "complete": lambda: m.complete(tid, tok, self.completion()),
             "draft_followup": lambda: m.draft_followup(tid, tok, {
                 "version": "1.0", "task_id": tid, "title": "Fix it", "description": "Fix it.",
@@ -67,7 +61,7 @@ class PhaseGateTests(WorkflowFixture):
             "supersede": lambda: m.supersede(tid, tok, "Orca settlement accepted"),
             "settle_external": lambda: m.settle_external(tid, tok, {
                 "task_id": tid, "pr_url": "https://github.com/example/repo/pull/1", "state": "merged",
-                "actor": "person", "head_sha": B, "reason": "Merged by hand"}, FakeReader(FakeApp())),
+                "actor": "person", "head_sha": B, "reason": "Merged by hand"}, FakeApp().get),
             "handoff": lambda: m.handoff(tid, tok, self.handoff()),
             "record_orca_receipt": lambda: m.record_orca_receipt(tid, tok, {
                 "run_id": "run", "orca_task_id": "ot", "dispatch_id": "od", "status": "unverifiable",

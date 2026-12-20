@@ -137,14 +137,10 @@ class WorkflowFixture(unittest.TestCase):
     def completion(self, confirm=True):
         manager = self.manager
         task_id, token = self.task_id, self.token
-        class Provider:
-            def confirm(self, repo, url, commit, identity):
-                return {"accepted_commit": commit, "merged_commit": C, "reviewer": "codex-bot[bot]", "merger": "codex-bot[bot]",
-                        "pr_url": url, "evidence": "Fake provider: Codex approval and merge on exact head"}
         if confirm and manager.task(task_id)["phase"] == "awaiting_review":
-            manager.confirm_merge(task_id, token, Provider(), "https://example.invalid/pull/1")
+            manager.confirm_merge(task_id, token, merged_get(lambda: manager.task(task_id)["output_commit"]), PR_URL)
         return {"version": "1.0", "task_id": self.task_id, "author": "claude", "accepted_commit": B, "merged_commit": C,
-                "pr_url": "https://example.invalid/pull/1", "reviewer": "codex-bot[bot]", "merger": "codex-bot[bot]",
+                "pr_url": PR_URL, "reviewer": "codex-bot[bot]", "merger": "codex-bot[bot]",
                 "provider_evidence": "Provider merge receipt fixture", "correspondence_evidence": "Merged diff matches accepted change",
                 "acceptance_evidence": ["Acceptance reconfirmed on merged commit"], "checks": self.checks(C)}
 
@@ -157,6 +153,7 @@ class WorkflowFixture(unittest.TestCase):
 
 
 CODEX_LOGIN = "codex-bot[bot]"
+PR_URL = "https://github.com/example/repo/pull/1"
 
 
 class FakeApp:
@@ -222,33 +219,42 @@ class FakeApp:
         pull = self.pulls[number]
         if pull["head"]["sha"] != commit:
             raise AssertionError("merge without matching sha")
-        pull.update(merged=True, state="closed", merged_by={"login": self.login, "type": "Bot"})
+        pull.update(merged=True, state="closed", merged_by={"login": self.login, "type": "Bot"}, merge_commit_sha=C)
+
+    def get(self, path):
+        """The same GitHub read through `gh`: answers request paths from this App's state."""
+        route, _, query = path.partition("?")
+        parts = route.split("/")[3:]  # after repos/<owner>/<name>
+        first_page = "page=" not in query or query.endswith("page=1")
+        if parts[0] == "pulls" and len(parts) == 2:
+            pull = self.pulls[int(parts[1])]
+            return {"state": "open", "base": {"ref": "main"}, **pull, "number": int(parts[1])}
+        if parts[0] == "pulls" and parts[2:] == ["reviews"]:
+            return list(self.review_list) if first_page else []
+        if parts[0] == "issues":
+            closer = self.pulls[int(parts[1])].get("closed_by")
+            return {"closed_by": {"login": closer} if closer else None}
+        if parts[0] == "commits" and parts[2:] == ["check-runs"]:
+            return {"check_runs": [r for r in self.runs if r["head_sha"] == parts[1]] if first_page else []}
+        if parts[0] == "commits" and parts[2:] == ["status"]:
+            return {"statuses": [s for s in self.statuses if s["sha"] == parts[1]] if first_page else []}
+        if parts[:2] == ["rules", "branches"]:
+            return [{"type": "required_status_checks", "parameters": {
+                "required_status_checks": [{"context": name} for name in self.required]}}]
+        if parts[0] == "branches":
+            return {}
+        raise AssertionError("unexpected GitHub read " + path)
 
 
-class FakeReader:
-    """Read-only merge gate double: confirms what FakeApp recorded."""
-    def __init__(self, app):
-        self.app = app
-
-    def confirm(self, repo, url, commit, identity):
-        pull = self.app.pulls[int(url.rsplit("/", 1)[1])]
-        if not pull["merged"] or pull["head"]["sha"] != commit:
-            from contract_master.contracts import ContractError
-            raise ContractError("not merged")
-        return {"accepted_commit": commit, "merged_commit": C, "reviewer": identity["login"],
-                "merger": identity["login"], "pr_url": url, "evidence": "Fake read-only gate"}
-
-    def pull_facts(self, repo, number):
-        pull = self.app.pulls[number]
-        return {"state": pull["state"], "merged": bool(pull["merged"]),
-                "merged_by": (pull.get("merged_by") or {}).get("login"), "closed_by": pull.get("closed_by"),
-                "head_sha": pull["head"]["sha"], "merge_commit_sha": pull.get("merge_commit_sha"),
-                "closed_at": pull.get("closed_at")}
-
-    def required_checks(self, repo, branch):
-        return sorted(self.app.required)
-
-    def checks(self, repo, commit):
-        from contract_master.github import summarize_checks
-        return summarize_checks([r for r in self.app.runs if r["head_sha"] == commit],
-                                [s for s in self.app.statuses if s["sha"] == commit])
+def merged_get(head, merged=C, identity=("codex-bot[bot]", "Bot")):
+    """A GitHub where PR 1..n was approved and merged by the Codex App at `head` (a commit, or a
+    callable that returns one), as the read-only merge confirmation reads it."""
+    def get(path):
+        commit = head() if callable(head) else head
+        login, kind = identity
+        if "/reviews" in path:
+            return [{"user": {"login": login, "type": kind}, "state": "APPROVED", "commit_id": commit}]
+        return {"number": int(path.split("/pulls/")[1].split("/")[0]), "state": "closed", "merged": True,
+                "head": {"sha": commit}, "base": {"ref": "main"}, "merged_by": {"login": login, "type": kind},
+                "merge_commit_sha": merged}
+    return get
