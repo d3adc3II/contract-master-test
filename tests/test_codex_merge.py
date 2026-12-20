@@ -2,7 +2,7 @@ import argparse
 from unittest import mock
 from contract_master import __main__ as cli, github_app
 from contract_master.contracts import ContractError, ProviderError
-from support import WorkflowFixture, FakeApp, FakeReader, A, B, C
+from support import WorkflowFixture, FakeApp, A, B, C
 
 
 def writes(app, kind):
@@ -68,7 +68,7 @@ class CodexMergeTests(WorkflowFixture):
         self.manager.verify(self.task_id, self.token, dict(self.verification(), author=author))
 
     def merge(self):
-        return self.manager.codex_merge(self.task_id, self.token, self.app, FakeReader(self.app))
+        return self.manager.codex_merge(self.task_id, self.token, self.app, self.app.get)
 
     def test_checks_approves_merges_exact_commit_then_completes(self):
         self.ready()
@@ -107,10 +107,9 @@ class CodexMergeTests(WorkflowFixture):
 
     def test_rerun_after_merge_only_confirms(self):
         self.ready()
-        class Down:
-            def confirm(self, *args): raise ProviderError("GitHub read failed")
+        def down(path): raise ProviderError("GitHub read failed")
         with self.assertRaises(ProviderError):
-            self.manager.codex_merge(self.task_id, self.token, self.app, Down())
+            self.manager.codex_merge(self.task_id, self.token, self.app, down)
         self.merge()
         self.assertEqual(len(writes(self.app, "merge")), 1)
 
@@ -151,7 +150,7 @@ class CodexMergeTests(WorkflowFixture):
         def sleep(seconds):
             clock["now"] += seconds
 
-        return self.manager.codex_merge(self.task_id, self.token, self.app, FakeReader(self.app),
+        return self.manager.codex_merge(self.task_id, self.token, self.app, self.app.get,
                                         clock=lambda: clock["now"], sleep=sleep)
 
     def test_check_race_405_merges_without_escalation(self):

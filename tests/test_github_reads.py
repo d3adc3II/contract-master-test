@@ -1,0 +1,217 @@
+import unittest
+import unittest.mock
+
+from contract_master import github
+from contract_master.contracts import ContractError, ProviderError
+
+REPO = "https://github.com/example/repo"
+A, B, C = "a" * 40, "b" * 40, "c" * 40
+
+
+def pull_json(**changes):
+    value = {"number": 7, "state": "open", "html_url": REPO + "/pull/7", "head": {"sha": B, "ref": "task/x",
+             "repo": {"full_name": "example/repo"}}, "base": {"ref": "main"},
+             "user": {"login": "person", "type": "User"}}
+    value.update(changes)
+    return value
+
+
+class Paths:
+    """A GitHub that answers request paths from a dict; records every path asked."""
+    def __init__(self, answers):
+        self.answers, self.calls = answers, []
+
+    def __call__(self, path):
+        self.calls.append(path)
+        answer = self.answers[path]
+        return answer(path) if callable(answer) else answer
+
+
+class PullTests(unittest.TestCase):
+    def test_merged_comes_from_either_field(self):
+        for changes, merged in (({"merged": True}, True), ({"merged_at": "2026-12-01T00:00:00Z"}, True),
+                                ({"merged": False, "merged_at": None}, False), ({}, False)):
+            with self.subTest(changes=changes):
+                reads = github.RepoReads(REPO, Paths({"repos/example/repo/pulls/7": pull_json(**changes)}))
+                self.assertIs(reads.pull(7).merged, merged)
+
+    def test_pull_carries_the_facts_callers_use(self):
+        reads = github.RepoReads(REPO, Paths({"repos/example/repo/pulls/7": pull_json(
+            merged=True, merged_by={"login": "codex[bot]", "type": "Bot"}, merge_commit_sha=C,
+            labels=[{"name": "owner-merge"}, "bad"], draft=True, changed_files=2, commits=1,
+            mergeable_state="clean")}))
+        pull = reads.pull(7)
+        self.assertEqual((pull.number, pull.url, pull.state, pull.head_sha, pull.head_ref, pull.head_repo,
+                          pull.base_ref), (7, REPO + "/pull/7", "open", B, "task/x", "example/repo", "main"))
+        self.assertEqual((pull.author, pull.merged_by), (("person", "User"), ("codex[bot]", "Bot")))
+        self.assertEqual((pull.merge_commit_sha, pull.labels, pull.draft, pull.changed_files, pull.commits,
+                          pull.mergeable_state), (C, ("owner-merge",), True, 2, 1, "clean"))
+
+    def test_fields_a_list_reply_leaves_out_are_none(self):
+        reply = pull_json()
+        reply["head"].pop("repo")
+        reads = github.RepoReads(REPO, Paths({"repos/example/repo/pulls/7": reply}))
+        pull = reads.pull(7)
+        self.assertEqual((pull.merged_by, pull.head_repo, pull.changed_files, pull.commits, pull.mergeable_state),
+                         (None, None, None, None, None))
+        self.assertEqual((pull.draft, pull.labels), (False, ()))
+
+    def test_unreadable_pull_is_refused(self):
+        broken = [{"head": None}, {"head": {"ref": "x"}}, {"base": {}}, {"base": None}, {"number": "7"},
+                  {"number": True}, {"state": None}]
+        for changes in broken:
+            with self.subTest(changes=changes):
+                reads = github.RepoReads(REPO, Paths({"repos/example/repo/pulls/7": pull_json(**changes)}))
+                with self.assertRaises(ProviderError):
+                    reads.pull(7)
+        reads = github.RepoReads(REPO, Paths({"repos/example/repo/pulls/7": ["not", "a", "pull"]}))
+        with self.assertRaises(ProviderError):
+            reads.pull(7)
+
+    def test_only_registered_github_repositories(self):
+        for url in ("https://example.com/repo", "https://github.com/example", "https://github.com/a/b/c"):
+            with self.subTest(url=url), self.assertRaises(ContractError):
+                github.RepoReads(url, Paths({}))
+        self.assertEqual(github.RepoReads(REPO + ".git", Paths({})).name, "example/repo")
+
+
+def pages(items, size=100):
+    """A paged answer: page N of `items`, `size` per page."""
+    def answer(path):
+        page = int(path.rsplit("page=", 1)[1])
+        return items[(page - 1) * size:page * size]
+    return answer
+
+
+class PagingTests(unittest.TestCase):
+    def test_reads_every_page_until_a_short_page(self):
+        replies = [pull_json(number=n) for n in range(1, 151)]
+        get = Paths({"repos/example/repo/pulls?state=open&per_page=100&page=1": pages(replies),
+                     "repos/example/repo/pulls?state=open&per_page=100&page=2": pages(replies)})
+        self.assertEqual(github.RepoReads(REPO, get).open_pull_numbers(), list(range(1, 151)))
+
+    def test_open_pull_entry_without_a_number_is_none(self):
+        get = Paths({"repos/example/repo/pulls?state=open&per_page=100&page=1": [{"number": 3}, {}, "bad",
+                                                                                {"number": True}]})
+        self.assertEqual(github.RepoReads(REPO, get).open_pull_numbers(), [3, None, None, None])
+
+    def test_every_list_refuses_after_the_page_cap(self):
+        full = [pull_json(number=n) for n in range(100)]
+        reviews = [{"user": {"login": "x", "type": "User"}, "state": "APPROVED", "commit_id": B}] * 100
+        reads_of = {
+            "open_pull_numbers": (lambda reads: reads.open_pull_numbers(), full),
+            "reviews": (lambda reads: reads.reviews(7), reviews),
+            "files": (lambda reads: reads.files(7), [{"filename": "a"}] * 100),
+            "commits": (lambda reads: reads.commits(7), [{"sha": A}] * 100),
+            "check runs": (lambda reads: reads.checks(B), {"check_runs": [run(1, "tests")] * 100}),
+        }
+        for name, (read, page) in reads_of.items():
+            with self.subTest(read=name):
+                asked = []
+
+                def get(path):
+                    asked.append(path)
+                    return page
+                with unittest.mock.patch.object(github, "MAX_PAGES", 2):
+                    with self.assertRaises(ProviderError):
+                        read(github.RepoReads(REPO, get))
+                self.assertEqual(len(asked), 2)
+
+    def test_commit_statuses_refuse_after_the_page_cap(self):
+        asked = []
+
+        def get(path):
+            asked.append(path)
+            if "/check-runs" in path:
+                return {"check_runs": []}
+            return {"statuses": [{"context": "ci", "state": "success"}] * 100}
+        with unittest.mock.patch.object(github, "MAX_PAGES", 2):
+            with self.assertRaises(ProviderError):
+                github.RepoReads(REPO, get).checks(B)
+        self.assertEqual(len([path for path in asked if "/status?" in path]), 2)
+
+    def test_a_list_reply_that_is_not_a_list_is_refused(self):
+        with self.assertRaises(ProviderError):
+            github.RepoReads(REPO, lambda path: {"message": "bad"}).open_pull_numbers()
+
+CODEX = {"login": "codex[bot]", "type": "Bot"}
+
+
+def review(login, kind, state, commit=B):
+    return {"user": {"login": login, "type": kind}, "state": state, "commit_id": commit}
+
+
+class ReviewsTests(unittest.TestCase):
+    def reviews(self, *items):
+        return github.RepoReads(REPO, Paths({"repos/example/repo/pulls/7/reviews?per_page=100&page=1":
+                                             list(items)})).reviews(7)
+
+    def test_latest_decision_per_reviewer_counts(self):
+        reviews = self.reviews(review("codex[bot]", "Bot", "APPROVED"), review("person", "User", "CHANGES_REQUESTED"),
+                               review("person", "User", "COMMENTED"))
+        self.assertTrue(reviews.approved_by(CODEX, B))
+        self.assertFalse(reviews.approved_by(CODEX, A))
+        self.assertTrue(reviews.veto)
+        reviews = self.reviews(review("person", "User", "CHANGES_REQUESTED"), review("person", "User", "APPROVED"),
+                               review("codex[bot]", "Bot", "APPROVED"), review("codex[bot]", "Bot", "DISMISSED"))
+        self.assertFalse(reviews.veto)
+        self.assertFalse(reviews.approved_by(CODEX, B))
+
+    def test_an_approval_without_a_commit_approves_nothing(self):
+        approval = review("codex[bot]", "Bot", "APPROVED")
+        del approval["commit_id"]
+        self.assertFalse(self.reviews(approval).approved_by(CODEX, B))
+
+    def test_a_bot_cannot_veto(self):
+        self.assertFalse(self.reviews(review("other[bot]", "Bot", "CHANGES_REQUESTED")).veto)
+
+    def test_unreadable_reviews_are_refused(self):
+        with self.assertRaises(ProviderError):
+            self.reviews({"state": "APPROVED"})
+
+
+def run(id_, name, status="completed", conclusion="success"):
+    return {"id": id_, "name": name, "status": status, "conclusion": conclusion, "head_sha": B}
+
+
+class ChecksTests(unittest.TestCase):
+    def checks(self, runs, statuses):
+        runs_path = "repos/example/repo/commits/" + B + "/check-runs?per_page=100&page="
+        status_path = "repos/example/repo/commits/" + B + "/status?per_page=100&page="
+
+        def get(path):
+            page = int(path.rsplit("page=", 1)[1])
+            if path.startswith(runs_path):
+                return {"check_runs": runs[(page - 1) * 100:page * 100]}
+            if path.startswith(status_path):
+                return {"statuses": statuses[(page - 1) * 100:page * 100]}
+            raise AssertionError(path)
+        return github.RepoReads(REPO, get).checks(B)
+
+    def test_latest_run_per_name_and_every_status(self):
+        runs = [run(i, "lint-" + str(i)) for i in range(100)] + [run(200, "tests", conclusion="failure"),
+                                                               run(201, "build", conclusion="failure"),
+                                                               run(202, "build"), run(203, "e2e", "in_progress", None)]
+        statuses = [{"context": "ok-" + str(i), "state": "success"} for i in range(100)]
+        statuses += [{"context": "legacy", "state": "error"}, {"context": "review", "state": "pending"}]
+        self.assertEqual(self.checks(runs, statuses), {"pending": ["e2e", "review"], "failed": ["legacy", "tests"]})
+
+    def test_check_runs_reply_must_hold_a_list(self):
+        for reply in ({"message": "bad"}, [run(1, "tests", conclusion="failure")]):
+            with self.subTest(reply=reply), self.assertRaises(ProviderError):
+                github.RepoReads(REPO, lambda path: reply).checks(B)
+
+    def test_required_checks_are_rulesets_and_branch_protection(self):
+        rules = [{"type": "deletion"}, {"type": "required_status_checks", "parameters": {"required_status_checks": [
+            {"context": "unit (3.9)"}, {"context": "codex-verification"}]}}]
+        branch = {"protection": {"required_status_checks": {"contexts": ["unit (3.9)", "lint"]}}}
+        reads = github.RepoReads(REPO, Paths({"repos/example/repo/rules/branches/main": rules,
+                                              "repos/example/repo/branches/main": branch}))
+        self.assertEqual(reads.required_checks("main"), ["codex-verification", "lint", "unit (3.9)"])
+        reads = github.RepoReads(REPO, Paths({"repos/example/repo/rules/branches/main": [],
+                                              "repos/example/repo/branches/main": {"protected": False}}))
+        self.assertEqual(reads.required_checks("main"), [])
+
+
+if __name__ == "__main__":
+    unittest.main()

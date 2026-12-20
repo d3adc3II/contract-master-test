@@ -48,7 +48,7 @@ def _latest_reviews(app, hooks, number):
     return latest
 
 
-def run(app, reader, hooks, *, repo_url, number, head, identity, author, summary,
+def run(app, reads, hooks, *, number, head, identity, author, summary,
         clock=time.monotonic, sleep=time.sleep):
     """Return {"outcome": "merged"} or {"outcome": "waiting", "reason": ...}; raise on any stop."""
     deadline = clock() + WAIT_SECONDS  # one bound for the whole run, reads and writes included
@@ -71,10 +71,10 @@ def run(app, reader, hooks, *, repo_url, number, head, identity, author, summary
         with hooks.authorize():
             app.approve(number, head, github_app.verification_title(author) + " for " + head)
     hooks.step("approved", head)
-    return _merge(app, reader, hooks, repo_url, number, head, clock, sleep, deadline)
+    return _merge(app, reads, hooks, number, head, clock, sleep, deadline)
 
 
-def _merge(app, reader, hooks, repo_url, number, head, clock, sleep, deadline):
+def _merge(app, reads, hooks, number, head, clock, sleep, deadline):
     refusals, refusal = 0, ""
     while True:
         pull = _read(app, hooks, number, head)
@@ -103,8 +103,8 @@ def _merge(app, reader, hooks, repo_url, number, head, clock, sleep, deadline):
             sleep(POLL_SECONDS)
             continue
         if clock() >= deadline:
-            checks = reader.checks(repo_url, head)
-            required = reader.required_checks(repo_url, (pull.get("base") or {}).get("ref"))
+            checks = reads.checks(head)
+            required = reads.required_checks((pull.get("base") or {}).get("ref"))
             failed = sorted(set(checks["failed"]) & set(required))
             if state == "blocked" and failed:
                 _stop(hooks, "Required check failed: " + ", ".join(failed))

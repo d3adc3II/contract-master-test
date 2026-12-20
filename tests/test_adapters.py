@@ -2,7 +2,7 @@ import copy
 import json
 from contract_master.adapters import Intake, LinearTransport, Orca, normalize, provider_status, validate_issue
 from contract_master.contracts import ContractError, ProviderError
-from contract_master.github import GitHub
+from contract_master import github
 from contract_master.outbox import BeforeSendError, Outbox
 from support import FakeLinear, WorkflowFixture, A, B, C
 
@@ -19,15 +19,19 @@ def human_review(state, commit=B):
     return {"user": {"login": "person", "type": "User"}, "state": state, "commit_id": commit}
 
 
-class CodexProvider(GitHub):
+class CodexProvider:
     """Fake GitHub reads; defaults describe a Codex approval and merge of head B."""
     def __init__(self):
         self.head, self.merged, self.merger, self.reviews = B, True, dict(CODEX), [codex_review("APPROVED")]
 
-    def api(self, path):
+    def get(self, path):
         if "/reviews?" in path:
             return self.reviews
-        return {"merged": self.merged, "head": {"sha": self.head}, "merged_by": self.merger, "merge_commit_sha": C}
+        return {"number": 1, "state": "closed", "merged": self.merged, "head": {"sha": self.head},
+                "base": {"ref": "main"}, "merged_by": self.merger, "merge_commit_sha": C}
+
+    def confirm(self, repo, url, commit, identity):
+        return github.confirm(github.RepoReads(repo, self.get), url, commit, identity)
 
 
 class AdapterTests(WorkflowFixture):
@@ -402,6 +406,12 @@ class AdapterTests(WorkflowFixture):
         with self.assertRaises(ContractError): provider.confirm(REPO, url, B, CODEX)
         provider.reviews = [codex_review("APPROVED"), human_review("CHANGES_REQUESTED"), human_review("APPROVED")]
         self.assertEqual(provider.confirm(REPO, url, B, CODEX)["merger"], CODEX["login"])
+
+    def test_merge_without_a_merge_commit_is_refused(self):
+        provider = CodexProvider()
+        get = provider.get
+        provider.get = lambda path: dict(get(path), merge_commit_sha=None) if "/reviews" not in path else get(path)
+        with self.assertRaises(ContractError): provider.confirm(REPO, "https://github.com/example/repo/pull/1", B, CODEX)
 
     def test_null_merged_by_is_a_clean_refusal(self):
         provider = CodexProvider(); provider.merger = None

@@ -47,8 +47,7 @@ class DependencyFixture(GovernanceFixture):
         return super().intake(**{"repo_id": PRODUCT, "files": list(FILES), "commits": [commit()], **overrides})
 
     def merge(self, app, base=B):
-        from support import FakeReader
-        return self.gov.merge(KEY, app, FakeReader(app), lambda: base)
+        return self.gov.merge(KEY, app, app.get, lambda: base)
 
 
 class EligibilityTests(DependencyFixture):
@@ -215,42 +214,38 @@ class LifecycleTests(DependencyFixture):
     def merged_on_github(self):
         app = self.app()
         app.merge(1, A)
+        # The Codex App's approval, which the read-only confirmation requires.
+        app.review_list.append({"user": {"login": app.login, "type": "Bot"}, "state": "APPROVED", "commit_id": A})
         return app
 
     def test_receipt_of_a_finished_merge_is_recovered_with_the_block_off(self):
         self.verified()
         app = self.merged_on_github()
         self.block["enabled"] = False
-        from support import FakeReader
-        record = self.gov.recover(KEY, FakeReader(app))
+        record = self.gov.recover(KEY, app.get)
         self.assertEqual((record["phase"], record["merge_receipt"]["accepted_commit"]), ("merged", A))
         self.assertEqual(app.writes, [("merge", 1, A)], "recovery only reads")
 
     def test_recovery_never_invents_a_merge(self):
         self.verified()
-        from support import FakeReader
         with self.assertRaises(ContractError):
-            self.gov.recover(KEY, FakeReader(self.app()))
+            self.gov.recover(KEY, self.app().get)
         self.assertEqual(self.gov.get(KEY)["phase"], "awaiting_merge")
 
     def test_live_merge_needs_a_registry_checkout_at_the_governance_tip(self):
         self.verified()
         arguments = argparse.Namespace(command="review-merge", key=KEY, lease=self.lease, live=True, registry="r")
 
-        class Tips:
-            def __init__(self, tip):
-                self.tip = tip
-
-            def base_tip(self, name, branch):
-                return self.tip
+        def tips(tip):
+            return lambda path: {"sha": tip}
 
         with mock.patch("contract_master.__main__.checkout_head", return_value=B):
             with self.assertRaisesRegex(ContractError, "review-refresh"):
-                trusted_checkout(self.registry, arguments, Tips(C))
-            self.assertEqual(trusted_checkout(self.registry, arguments, Tips(B)), B)
+                trusted_checkout(self.registry, arguments, tips(C))
+            self.assertEqual(trusted_checkout(self.registry, arguments, tips(B)), B)
             del self.registry["repositories"]["example/repo"]["governance_review"]
             with self.assertRaisesRegex(ContractError, "proves"):
-                trusted_checkout(self.registry, arguments, Tips(B))
+                trusted_checkout(self.registry, arguments, tips(B))
         with mock.patch("contract_master.__main__.trusted_checkout", side_effect=ContractError("stale checkout")), \
                 mock.patch.object(governance.Governance, "merge") as merge, \
                 mock.patch("contract_master.__main__.github_app.RepoApp"):
@@ -264,7 +259,7 @@ class LifecycleTests(DependencyFixture):
         arguments = argparse.Namespace(command="review-merge", key=KEY, lease=self.lease, live=True)
         with mock.patch.object(governance.Governance, "recover", return_value={"phase": "merged"}) as recover, \
                 mock.patch.object(governance.Governance, "merge") as merge, \
-                mock.patch("contract_master.__main__.github.GitHub"):
+                mock.patch("contract_master.__main__.github.gh_get"):
             self.assertEqual(review_merge(self.store, self.registry, arguments), {"phase": "merged"})
         recover.assert_called_once()
         merge.assert_not_called()
@@ -300,7 +295,7 @@ class ScanTests(DependencyFixture):
         self.api = ScanAPI(self)
 
     def scan(self, checkout=B):
-        return governance.scan(self.gov, governance.GitHubReader(api=self.api), self.registry,
+        return governance.scan(self.gov, self.api, self.registry,
                                lambda tip: tip == checkout)["records"]
 
     def test_product_repository_is_bound_to_its_own_tip(self):

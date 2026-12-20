@@ -13,7 +13,7 @@ from contract_master.__main__ import clean_checkout, review_merge, summarize_rev
 from contract_master.contracts import ROOT, ContractError, ProviderError
 from contract_master.store import Store
 from contract_master.turns import TurnLease
-from support import A, B, C, FakeApp, FakeReader, WorkflowFixture
+from support import A, B, C, FakeApp, WorkflowFixture
 
 KEY = "example/repo#1"
 MB = "d" * 40
@@ -149,6 +149,7 @@ class GovernanceFixture(unittest.TestCase):
         arguments = {"repo_id": "example/repo", "pull": copy.deepcopy(self.pull),
                      "files": ["docs/knowledge/note.md"], "base_sha": B}
         arguments.update(overrides)
+        arguments["pull"] = github.parse_pull(arguments["pull"])
         return self.gov.intake(**arguments)
 
     def evidence(self, record, verdict="pass", passed=True):
@@ -173,7 +174,7 @@ class GovernanceFixture(unittest.TestCase):
         return app
 
     def merge(self, app, base=B):
-        return self.gov.merge(KEY, app, FakeReader(app),
+        return self.gov.merge(KEY, app, app.get,
                               lambda: app.pulls[1]["base"].get("sha", base))
 
     def waiting_merge(self, app, base=B, on_sleep=None):
@@ -185,7 +186,7 @@ class GovernanceFixture(unittest.TestCase):
             if on_sleep:
                 on_sleep(clock["sleeps"])
 
-        return self.gov.merge(KEY, app, FakeReader(app),
+        return self.gov.merge(KEY, app, app.get,
                               lambda: app.pulls[1]["base"].get("sha", base),
                               clock=lambda: clock["now"], sleep=sleep)
 
@@ -349,7 +350,7 @@ class IntakeTests(GovernanceFixture):
         blocked["repositories"]["example/repo"]["governance_review"]["enabled"] = False
         disabled = governance.Governance(self.store, blocked, self.clock, lease=self.lease)
         with self.assertRaises(ContractError):
-            disabled.intake("example/repo", copy.deepcopy(self.pull),
+            disabled.intake("example/repo", github.parse_pull(self.pull),
                             ["docs/knowledge/note.md"], B)
         self.assertEqual(self.gov.list(), [])
 
@@ -535,7 +536,7 @@ class MergeBaseTests(GovernanceFixture):
     def intake(self, trusted=None):
         engine = (governance.Governance(self.store, trusted, self.clock, lease=self.lease)
                   if trusted is not None else self.gov)
-        return engine.intake("example/repo", copy.deepcopy(self.pull), self.files, B,
+        return engine.intake("example/repo", github.parse_pull(self.pull), self.files, B,
                              head_registry=self.head, merge_base_registry=self.merge_base,
                              merge_base_sha=MB)
 
@@ -575,71 +576,50 @@ class MergeBaseTests(GovernanceFixture):
 
 
 class ChangedPathsTests(unittest.TestCase):
+    @staticmethod
+    def declaring(count):
+        return github.parse_pull(dict(pull(), changed_files=count))
+
     def test_rename_collects_both_paths(self):
         paths = governance.changed_paths(
-            {"changed_files": 1},
+            self.declaring(1),
             [{"filename": "docs/knowledge/x.py", "previous_filename": "contract_master/x.py"}])
         self.assertEqual(paths, ["docs/knowledge/x.py", "contract_master/x.py"])
 
     def test_malformed_or_incomplete_lists_raise(self):
         cases = [
-            ({"changed_files": 1}, [{"filename": "a"}, "bad"]),
-            ({"changed_files": 1}, ["bad"]),
-            ({"changed_files": 1}, [{"filename": 3}]),
-            ({"changed_files": 1}, [{"filename": "a", "previous_filename": 3}]),
-            ({}, [{"filename": "a"}]),
-            ({"changed_files": 3000}, [{"filename": "a"}]),
-            ({"changed_files": 2}, [{"filename": "a"}]),
-            ({"changed_files": True}, [{"filename": "a"}]),
-            ([], [{"filename": "a"}]),
+            (1, [{"filename": "a"}, "bad"]),
+            (1, ["bad"]),
+            (1, [{"filename": 3}]),
+            (1, [{"filename": "a", "previous_filename": 3}]),
+            (None, [{"filename": "a"}]),
+            (3000, [{"filename": "a"}]),
+            (2, [{"filename": "a"}]),
+            (True, [{"filename": "a"}]),
+            (1, {"filename": "a"}),
         ]
-        for pull_data, files in cases:
-            with self.subTest(pull=pull_data, files=files):
+        for count, files in cases:
+            with self.subTest(count=count, files=files):
                 with self.assertRaises(ProviderError):
-                    governance.changed_paths(pull_data, files)
+                    governance.changed_paths(self.declaring(count), files)
 
 
 class ReaderTests(unittest.TestCase):
-    def test_paged_rejects_non_list(self):
-        reader = governance.GitHubReader(api=lambda path: {"message": "bad"})
-        with self.assertRaises(ProviderError):
-            reader._paged("repos/example/repo/pulls?state=open")
-
-    def test_paged_has_a_page_cap(self):
-        full_page = [{"number": index} for index in range(100)]
-        api = mock.Mock(side_effect=[full_page, full_page, []])
-        reader = governance.GitHubReader(api=api)
-        with mock.patch.object(governance, "MAX_PAGES", 2):
-            with self.assertRaises(ProviderError):
-                reader.open_pulls("example/repo")
-        self.assertEqual(api.call_count, 2)
-
-    def test_checks_rejects_non_list_check_runs(self):
-        class Fake(github.GitHub):
-            @staticmethod
-            def api(path):
-                if "check-runs" in path:
-                    return {"message": "bad"}
-                return {"statuses": []}
-
-        with self.assertRaises(ProviderError):
-            Fake().checks("https://github.com/example/repo", A)
-
     def test_registry_at_rejects_invalid_json(self):
-        reader = governance.GitHubReader(api=lambda path: {
+        reads = github.RepoReads("https://github.com/example/repo", lambda path: {
             "encoding": "base64", "content": base64.b64encode(b"not json").decode()})
         with self.assertRaises(ProviderError):
-            governance._registry_at(reader, "example/repo", A)
+            governance._registry_at(reads, A)
 
-    def test_api_wraps_timeout_and_bad_json(self):
+    def test_gh_get_wraps_timeout_and_bad_json(self):
         with mock.patch("contract_master.github.subprocess.run",
                         side_effect=subprocess.TimeoutExpired("gh", 45)):
             with self.assertRaises(ProviderError):
-                github.GitHub.api("x")
+                github.gh_get("x")
         completed = subprocess.CompletedProcess(["gh"], 0, stdout="not json", stderr="")
         with mock.patch("contract_master.github.subprocess.run", return_value=completed):
             with self.assertRaises(ProviderError):
-                github.GitHub.api("x")
+                github.gh_get("x")
 
 
 class ScanTests(GovernanceFixture):
@@ -682,7 +662,7 @@ class ScanTests(GovernanceFixture):
         self.files[9] = [{"filename": "docs/knowledge/note.md"}]
 
     def test_scan_reads_rest_shaped_files_and_isolates_failures(self):
-        reader = governance.GitHubReader(api=ScanAPI(self.pulls, self.files, self.contents, B, MB))
+        reader = ScanAPI(self.pulls, self.files, self.contents, B, MB)
         result = governance.scan(self.gov, reader, self.registry, lambda tip: True)
         records = {record["key"]: record for record in self.gov.list()}
         first = records["example/repo#1"]
@@ -700,6 +680,17 @@ class ScanTests(GovernanceFixture):
         retry = {item["number"] for item in result["records"] if item.get("retry")}
         self.assertEqual(retry, {4, 5, 6})
 
+    def test_unreadable_pr_is_a_retry_and_records_nothing(self):
+        self.pulls = {1: self.pulls[1], 2: self.pulls[2]}
+        self.pulls[2] = dict(self.pulls[2], head=None)
+        result = governance.scan(self.gov, ScanAPI(self.pulls, self.files, self.contents, B, MB), self.registry,
+                                 lambda tip: True)
+        retry = [item for item in result["records"] if item.get("retry")]
+        self.assertEqual([(item["number"], item["error"]) for item in retry],
+                         [(2, "GitHub PR reply is unreadable; preserve review state")])
+        self.assertIsNone(self.gov.get("example/repo#2"))
+        self.assertEqual(self.gov.get("example/repo#1")["phase"], "verifying")
+
     def test_scan_skips_closed_and_closed_ineligible_records(self):
         with self.store.transaction() as db:
             db.execute("INSERT OR REPLACE INTO pr_reviews VALUES(?,?)", (
@@ -711,7 +702,7 @@ class ScanTests(GovernanceFixture):
                     "key": "example/repo#2", "repo": "example/repo", "number": 2,
                     "phase": "ineligible", "closed_at": 1.0, "history": [], "files": []})))
         api = ScanAPI({}, {}, {}, B, MB)
-        reader = governance.GitHubReader(api=api)
+        reader = api
         governance.scan(self.gov, reader, self.registry, lambda tip: True)
         self.assertFalse(any("/pulls/1" in path or "/pulls/2" in path for path in api.calls))
 
@@ -725,7 +716,7 @@ class ScanTests(GovernanceFixture):
                     "history": [{"head_sha": A, "base_sha": A, "at": 1.0}], "files": []})))
         self.pulls[1].update(state="closed", merged=True, merged_at="2026-11-25T00:00:00Z")
         api = ScanAPI({1: self.pulls[1]}, self.files, self.contents, B, MB)
-        reader = governance.GitHubReader(api=api)
+        reader = api
         governance.scan(self.gov, reader, self.registry, lambda tip: True)
         record = self.gov.get("example/repo#1")
         self.assertEqual(record["phase"], "escalated")
@@ -740,7 +731,7 @@ class ScanTests(GovernanceFixture):
         self.pulls[1].update(state="closed", merged=True,
                              merged_at="2026-11-01T00:00:00Z")
         api = ScanAPI(self.pulls, self.files, self.contents, B, MB)
-        reader = governance.GitHubReader(api=api)
+        reader = api
         governance.scan(self.gov, reader, self.registry, lambda tip: True)
         self.assertIsNone(self.gov.get("example/repo#1"))
 
@@ -748,7 +739,7 @@ class ScanTests(GovernanceFixture):
         self.pulls[1]["changed_files"] = 2
         self.files[1] = [{"filename": "config/registry.json"},
                          {"filename": "docs/onboarding/repositories.md"}]
-        reader = governance.GitHubReader(api=ScanAPI(self.pulls, self.files, self.contents, B, MB))
+        reader = ScanAPI(self.pulls, self.files, self.contents, B, MB)
         governance.scan(self.gov, reader, self.registry, lambda tip: True)
         self.assertEqual(self.gov.get("example/repo#1")["phase"], "verifying")
         self.pulls[1].update(state="closed", merged=True, merged_at="2026-11-01T00:00:00Z")
@@ -772,7 +763,8 @@ class GapTests(GovernanceFixture):
         ]
         self.pulls = {
             self.c2: [{"number": 7, "html_url": "https://github.com/example/repo/pull/7",
-                       "user": {"login": "person"}, "merged_at": "2026-11-01T00:00:00Z"}],
+                       "user": {"login": "person"}, "merged_at": "2026-11-01T00:00:00Z", "state": "closed",
+                       "head": {"sha": "6" * 40}, "base": {"ref": "main"}}],
             self.c1: [],
         }
         with self.store.transaction() as db:
@@ -786,7 +778,7 @@ class GapTests(GovernanceFixture):
                     "merge_receipt": {"merged_commit": self.c3}})))
 
     def gaps(self, api):
-        reader = governance.GitHubReader(api=api)
+        reader = api
         return governance.gaps(self.gov, reader, self.registry, self.head)
 
     def stored(self, repo):
@@ -866,8 +858,8 @@ class GapTests(GovernanceFixture):
 
     def test_an_open_pr_association_is_a_direct_push(self):
         pulls = dict(self.pulls)
-        pulls[self.c2] = [{"number": 7, "html_url": "u", "user": {"login": "person"},
-                           "merged_at": None, "merged": False}]
+        pulls[self.c2] = [{"number": 7, "html_url": "u", "user": {"login": "person"}, "state": "open",
+                           "head": {"sha": self.c2}, "base": {"ref": "main"}, "merged_at": None, "merged": False}]
         api = GapAPI(self.head, self.c4, self.commits, pulls,
                      files=[{"filename": "config/registry.json"}])
         status = self.gaps(api)["gaps"][0]
@@ -889,7 +881,7 @@ class GapTests(GovernanceFixture):
                        ("example/repo", json.dumps({"repo": "example/repo", "current": True})))
         broken = copy.deepcopy(self.registry)
         broken["repositories"]["example/repo"]["governance_review"] = {"enabled": True}
-        reader = governance.GitHubReader(api=GapAPI(self.head, self.head, [], {}))
+        reader = GapAPI(self.head, self.head, [], {})
         result = governance.gaps(self.gov, reader, broken, self.head)
         self.assertIn("error", result["gaps"][0])
         stored = self.stored("example/repo")
@@ -902,7 +894,7 @@ class GapTests(GovernanceFixture):
             registry["repositories"]["example/repo"])
         registry["repositories"]["example/other"]["url"] = "https://github.com/example/other"
         api = GapAPI(self.head, self.head, [], {})
-        reader = governance.GitHubReader(api=api)
+        reader = api
         result = governance.gaps(self.gov, reader, registry, self.head)
         self.assertEqual([item["repo"] for item in result["gaps"]],
                          ["example/repo", "example/other"])
@@ -1219,17 +1211,14 @@ class VerifyAndMergeTests(GovernanceFixture):
         self.verified()
         app = self.app()
 
-        class FlakyReader:
-            def __init__(self):
-                self.calls = 0
+        calls = []
 
-            def confirm(self, *args):
-                self.calls += 1
-                if self.calls == 1:
-                    raise ProviderError("lost acknowledgement")
-                return FakeReader(app).confirm(*args)
+        def reader(path):
+            calls.append(path)
+            if len(calls) == 1:
+                raise ProviderError("lost acknowledgement")
+            return app.get(path)
 
-        reader = FlakyReader()
         with self.assertRaises(ProviderError):
             self.gov.merge(KEY, app, reader, lambda: B)
         self.assertEqual(self.gov.get(KEY)["phase"], "awaiting_merge")
@@ -1258,11 +1247,11 @@ class VerifyAndMergeTests(GovernanceFixture):
         app = ClockJumpApp(login="codex-bot[bot]", app_id=7)
         app.pulls[1] = copy.deepcopy(self.pull)
         with self.assertRaises(ContractError):
-            self.gov.merge(KEY, app, FakeReader(app), lambda: B)
+            self.gov.merge(KEY, app, app.get, lambda: B)
         self.assertEqual(self.gov.get(KEY)["phase"], "awaiting_merge")
         self.assertEqual(len([write for write in app.writes if write[0] == "merge"]), 1)
         TurnLease(self.store, self.clock).renew(self.lease, 60)
-        merged = self.gov.merge(KEY, app, FakeReader(app), lambda: C)
+        merged = self.gov.merge(KEY, app, app.get, lambda: C)
         self.assertEqual(merged["phase"], "merged")
         self.assertEqual(len([write for write in app.writes if write[0] == "check"]), 1)
         self.assertEqual(len([write for write in app.writes if write[0] == "approve"]), 1)
@@ -1584,7 +1573,7 @@ class TaskWorkflowTests(WorkflowFixture):
         app = FakeApp()
         self.manager.open_pr(self.task_id, self.token, app)
         self.manager.verify(self.task_id, self.token, self.verification())
-        receipt = self.manager.codex_merge(self.task_id, self.token, app, FakeReader(app))
+        receipt = self.manager.codex_merge(self.task_id, self.token, app, app.get)
         self.assertEqual(receipt["merged_commit"], C)
         self.assertEqual(self.manager.task(self.task_id)["merge_steps"]["merged"], B)
 

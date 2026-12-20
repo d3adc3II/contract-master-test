@@ -119,7 +119,7 @@ COMMAND_RECORDS = {record.name: record for record in (
     Command("observe-head", ("task", "token", "commit"), lease=True,
             handler=lambda call: call.manager().observe_head(call.args.task, call.args.token, call.args.commit)),
     Command("confirm-merge", ("task", "token", "pr_url"), lease=True,
-            handler=lambda call: call.manager().confirm_merge(call.args.task, call.args.token, github.GitHub(),
+            handler=lambda call: call.manager().confirm_merge(call.args.task, call.args.token, github.gh_get,
                                                               call.args.pr_url)),
     Command("open-pr", ("task", "token"), lease=True, live=True,
             handler=lambda call: open_pr(call.manager(), call.registry, call.args)),
@@ -133,7 +133,7 @@ COMMAND_RECORDS = {record.name: record for record in (
                                                           call.args.settlement_evidence)),
     Command("settle-external", REPORT, lease=True,
             handler=lambda call: call.manager().settle_external(call.args.task, call.args.token,
-                                                                read(call.args.file), github.GitHub())),
+                                                                read(call.args.file), github.gh_get)),
     Command("bundle", ("commit",), lease=False, handler=lambda call: bundle(call.registry, call.args),
             options=(("--destination", {"default": str(ROOT / ".state/context"), "metavar": "DIR"}),)),
     Command("antigravity-verify", VERIFIER, lease=False, handler=lambda call: antigravity_verify(call.args)),
@@ -362,7 +362,7 @@ def codex_merge(manager, registry, args):
     steps = ["read PR and reviews", "post " + github_app.CHECK_NAME, "approve exact commit",
              "wait up to 60 s for checks to settle", "merge with sha", "confirm-merge"]
     return live_github_write(registry, registry["repositories"][task["issue"]["repo_id"]], task, args, "merge", steps,
-                             lambda app: manager.codex_merge(args.task, args.token, app, github.GitHub()))
+                             lambda app: manager.codex_merge(args.task, args.token, app, github.gh_get))
 
 
 def close_escalated_pr(manager, registry, args):
@@ -409,7 +409,7 @@ def checkout_head(args, command):
     return head.stdout.strip()
 
 
-def trusted_checkout(registry, args, reader):
+def trusted_checkout(registry, args, get):
     """Prove, as review-scan does, that the registry in use is the governance base tip's."""
     head = checkout_head(args, args.command)
     governed = [(repo_id, repo) for repo_id, repo in registry["repositories"].items()
@@ -417,13 +417,13 @@ def trusted_checkout(registry, args, reader):
     if not governed:
         raise ContractError("No governance repository proves the registry checkout is current")
     for repo_id, repo in governed:
-        if reader.base_tip(github_app.repo_name(repo["url"]), github_app.base_branch(repo)) != head:
+        if github.RepoReads(repo["url"], get).base_tip(github_app.base_branch(repo)) != head:
             raise ContractError("Registry checkout is not the base branch tip of " + repo_id
                                 + "; run review-refresh first")
     return head
 
 
-def review_scan(store, registry, args, reader=None):
+def review_scan(store, registry, args, get=None):
     """Discover open PRs from a clean checkout whose HEAD is the trusted base tip."""
     checkout = checkout_head(args, "review-scan")
 
@@ -431,7 +431,7 @@ def review_scan(store, registry, args, reader=None):
         return tip == checkout
 
     engine = governance.Governance(store, registry, lease=args.lease)
-    return governance.scan(engine, reader or governance.GitHubReader(), registry, root_ok)
+    return governance.scan(engine, get or github.gh_get, registry, root_ok)
 
 
 def review_gap(store, registry, args):
@@ -445,7 +445,7 @@ def review_gap(store, registry, args):
     if head.returncode:
         raise ContractError("review-gap cannot read checkout HEAD")
     engine = governance.Governance(store, registry, lease=args.lease)
-    return governance.gaps(engine, governance.GitHubReader(), registry,
+    return governance.gaps(engine, github.gh_get, registry,
                            head.stdout.strip())
 
 
@@ -480,21 +480,21 @@ def review_merge(store, registry, args):
     except ContractError as refusal:
         # Without review authority only a read-back is left: a merge GitHub already made keeps its receipt.
         try:
-            return engine.recover(args.key, github.GitHub())
+            return engine.recover(args.key, github.gh_get)
         except ContractError as exc:
             raise ContractError(str(refusal) + "; no merge to recover: " + str(exc)) from None
     blockers = github_app.problems(repo)
     if not registry["automation_enabled"] or not repo.get("merge_gate_audited") or blockers:
         raise ContractError("Live governance merge is not enabled: "
                             + "; ".join(blockers or ["activation gates"]))
-    reader = governance.GitHubReader()
     # A stale checkout could still hold a policy that the owner has since narrowed.
-    trusted_checkout(registry, args, reader)
-    name = github_app.repo_name(repo["url"])
-    def read_base_tip():
-        return reader.base_tip(name, github_app.base_branch(repo))
+    trusted_checkout(registry, args, github.gh_get)
+    reads = github.RepoReads(repo["url"], github.gh_get)
 
-    return engine.merge(args.key, github_app.RepoApp(repo, "merge"), github.GitHub(), read_base_tip)
+    def read_base_tip():
+        return reads.base_tip(github_app.base_branch(repo))
+
+    return engine.merge(args.key, github_app.RepoApp(repo, "merge"), github.gh_get, read_base_tip)
 
 
 def run_checks(manager, store, registry, args):
