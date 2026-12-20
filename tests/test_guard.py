@@ -13,6 +13,31 @@ from contract_master.store import Store
 from contract_master.turns import TurnLease
 
 
+LINEAR_SERVERS = ("mcp__linear__", "mcp__claude_ai_Linear__")
+# The tool names both Linear MCP servers exposed on 2026-12-20 (D3S-280).
+LINEAR_READS = """
+AggregateInitiatives AggregateProjects CheckTriageResponsibility DescribeEntityTypes ExtractImages
+GetCurrentUser GetProjectUpdateDraft GetPullRequestCheckLogs GetPullRequestDiff GetPullRequestFile
+GetRiskAssessment ListAutomationRepositories ListAutomations ListCycles ListDocumentTemplates
+ListDocuments ListEligibleTeamsForSkillSharing ListInboxNotifications ListInitiativeLabels
+ListInitiativeUpdates ListInitiativeViews ListInitiativesInView ListIssueLabels ListIssueTemplates
+ListIssueViews ListIssues ListProjectLabels ListProjectTemplates ListProjectUpdates ListProjectViews
+ListProjects ListPullRequests ListReleaseNotes ListReleasePipelines ListReleases ListReviewCriteria
+ListTeamMembers ListTeamResources ListTeams ListUserSkills ListUsers ListWorkspaceResources
+QueryInitiativeActivity QueryIssueActivity QueryProjectActivity ReadFile ReadSkillGuide
+RetrieveEntities SearchDocumentation SearchEntities ViewImage
+""".split()
+# One or more per write verb; a verb the guard does not know as a read is refused.
+LINEAR_WRITES = """
+AddTeamMember BulkAddTeamMember BulkUpdateIssue CreateAttachmentFromUpload CreateIssue CreateProject
+DeleteComment DeleteIssue EditComment EnablePullRequestAutoMerge GenerateReleaseNoteContent
+MergeIssueLabels MergePullRequest PinDocument PostComment PrepareFileUpload RemoveTeamMember
+ReportMissingFeature RerunPullRequestReview ResolveComment RestoreIssue RetireIssueLabel
+RetryPullRequestCheck RunAutomation SaveReviewCriterion SetReminder ShareDocument
+SubmitPullRequestReview SuggestIssueProperties UpdateIssue UpdateProject UpsertProjectUpdateDraft
+""".split()
+
+
 def bash(command):
     return {"tool_name": "Bash", "tool_input": {"command": command}}
 
@@ -151,6 +176,24 @@ class GuardTests(unittest.TestCase):
             self.assertIsNotNone(self.blocked({"tool_name": "mcp__claude_ai_Linear__" + name, "tool_input": {}}), name)
         for name in ("get_issue", "list_comments", "search_documentation"):
             self.assertIsNone(self.blocked({"tool_name": "mcp__claude_ai_Linear__" + name, "tool_input": {}}), name)
+
+    def test_current_linear_mcp_reads_pass(self):
+        for server in LINEAR_SERVERS:
+            for name in LINEAR_READS:
+                with self.subTest(server=server, tool=name):
+                    self.assertIsNone(self.blocked({"tool_name": server + name, "tool_input": {}}))
+
+    def test_current_linear_mcp_writes_are_blocked(self):
+        for server in LINEAR_SERVERS:
+            for name in LINEAR_WRITES:
+                with self.subTest(server=server, tool=name):
+                    self.assertIsNotNone(self.blocked({"tool_name": server + name, "tool_input": {}}))
+
+    def test_unknown_linear_mcp_names_are_blocked(self):
+        for name in ("FrobnicateIssue", "Listen", "Getaway", "get", "List", "CheckOffIssue",
+                     "CheckTriageResponsibilityAndAssign", "searchEntities", ""):
+            with self.subTest(tool=name):
+                self.assertIsNotNone(self.blocked({"tool_name": "mcp__linear__" + name, "tool_input": {}}))
 
     def test_orca_linear_writes_are_blocked(self):
         for command in ("orca linear save-issue --title x", "orca-ide linear label remove T-1 x",
