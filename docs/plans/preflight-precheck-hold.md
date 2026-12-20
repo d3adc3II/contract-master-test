@@ -3,6 +3,12 @@
 Manual manager change (`docs/policies/skills.md`, "Manual manager changes"). Tracked by
 [D3S-266](https://linear.app/d3space/issue/D3S-266). Owner chose this design on 2026-12-19.
 
+> **Correction (2026-12-20, [D3S-283](precheck-lease-claim.md)):** runs 910 and 911 were not
+> stranded. Their transcripts show both resumed when preflight finished, about 8 minutes later,
+> and ended as idle with no lease held. Orca records a manual run as `completed` at the agent's
+> first pause. The change still stops scheduled turns from running reconcile twice. Step 3 of the
+> design is replaced by `turn-claim`.
+
 ## Why
 
 On 2026-12-19 manual runs 910 and 911 ended as `completed` in Orca while their output still

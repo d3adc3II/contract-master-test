@@ -47,8 +47,9 @@ class PromptReusesTheHeldLease(unittest.TestCase):
     def setUp(self):
         self.prompt = (ROOT / "docs/operations/coordinator-prompt.md").read_text()
 
-    def test_prompt_reads_the_precheck_result_file(self):
-        self.assertIn("preflight-hold.json", self.prompt)
+    def test_prompt_claims_the_lease_and_never_reads_the_held_file(self):
+        self.assertIn("`turn-claim`", self.prompt)
+        self.assertNotIn("preflight-hold.json", self.prompt)
 
     def test_prompt_does_not_background_preflight_any_more(self):
         head = "\n".join(self.prompt.splitlines()[:12])
@@ -57,7 +58,7 @@ class PromptReusesTheHeldLease(unittest.TestCase):
     def test_prompt_only_runs_preflight_when_no_lease_is_held(self):
         head = " ".join(self.prompt.split()[:120])
         self.assertIn("Otherwise run `preflight --hold`", head)
-        self.assertIn("non-null `lease`", head)
+        self.assertIn('`"claimed": true`', head)
 
 
 if __name__ == "__main__":

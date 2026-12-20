@@ -552,7 +552,7 @@ class PreflightIdleSkipDocsTests(unittest.TestCase):
     def test_prompt_starts_with_preflight(self):
         core = flat(read(CORE))
         self.assertIn("First run `doctor`; stop on a blocker.", core)
-        self.assertIn("preflight-hold.json", core)
+        self.assertIn("`turn-claim`", core)
         self.assertLess(core.index("`doctor`"), core.index("docs/policies/context-and-security.md"))
         self.assertIn("Idle: nothing for the coordinator; use a chat session for anything else.", core)
         self.assertIn("A preflight or turn holds the lease; run again in about 10 minutes.", core)
