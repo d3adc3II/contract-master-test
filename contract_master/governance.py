@@ -10,6 +10,7 @@ from contextlib import contextmanager
 
 from . import evidence as evidence_checks, github, github_app, merging
 from .contracts import ContractError, ProviderError, digest, safe_path, validate, within
+from .store import Store
 from .turns import TurnLease
 
 PHASES = ("verifying", "changes_requested", "awaiting_merge", "merged", "done", "escalated",
@@ -207,46 +208,48 @@ def dependency_criteria(changed_files, check_ids):
 class _GovernanceMergeHooks:
     """Governance record state for the shared merge routine (merging.run)."""
 
-    def __init__(self, engine, lease, key, head, app, number, branch, read_base_tip, base_sha):
-        self.engine, self.lease, self.key, self.head = engine, lease, key, head
+    def __init__(self, engine, key, head, app, number, branch, read_base_tip, base_sha):
+        self.engine, self.key, self.head = engine, key, head
         self.app, self.number, self.branch = app, number, branch
         self.read_base_tip, self.base_sha = read_base_tip, base_sha
 
     def guard(self, pull):
         if (pull.get("head") or {}).get("sha") != self.head:
-            self.engine._reset(self.lease, self.key, self.head)
+            self.engine._reset(self.key, self.head)
             raise ContractError("PR head moved; verify again")
         if (pull.get("base") or {}).get("ref") != self.branch:
-            self.engine._reset(self.lease, self.key, self.head)
+            self.engine._reset(self.key, self.head)
             raise ContractError("PR target branch moved; scan and verify again")
         if self.read_base_tip() != self.base_sha:
-            self.engine._reset(self.lease, self.key, self.head)
+            self.engine._reset(self.key, self.head)
             raise ContractError("PR base moved; verify again")
 
     @contextmanager
     def authorize(self):
-        with self.engine._provider_write(self.lease, self.key, self.head, self.app, self.number, self.branch,
+        with self.engine._provider_write(self.key, self.head, self.app, self.number, self.branch,
                                          self.read_base_tip, self.base_sha):
             yield
 
     def intent(self, step):
-        self.engine._intent(self.lease, self.key, self.head, step)
+        self.engine._intent(self.key, self.head, step)
 
     def step(self, name, value):
-        self.engine._step(self.lease, self.key, self.head, name, value)
+        self.engine._step(self.key, self.head, name, value)
 
     def stop(self, reason):
-        self.engine._mutate(self.lease, self.key, self.head, {"phase": "escalated", "reason": reason})
+        self.engine._mutate(self.key, self.head, {"phase": "escalated", "reason": reason})
 
     def wait(self, reason):
-        self.engine._step(self.lease, self.key, self.head, "waiting", reason)
+        self.engine._step(self.key, self.head, "waiting", reason)
 
 
 class Governance:
-    """Dedicated pr_reviews records; every write holds the caller's live turn lease."""
+    """Dedicated pr_reviews records; the store refuses every write without the live turn `lease`."""
 
-    def __init__(self, store, registry, clock=time.time):
-        self.store, self.registry, self.clock = store, registry, clock
+    def __init__(self, store, registry, clock=time.time, lease=None):
+        # Its own store: a check set on the caller's would also fence that caller's lease clean-up.
+        self.store, self.registry, self.clock = Store(store.path), registry, clock
+        self.store.authorize = lambda db: TurnLease(self.store, clock).require(db, lease)
 
     def _load(self, db, key):
         row = db.execute("SELECT data FROM pr_reviews WHERE key=?", (key,)).fetchone()
@@ -255,8 +258,9 @@ class Governance:
     def _save(self, db, record):
         db.execute("INSERT OR REPLACE INTO pr_reviews VALUES(?,?)", (record["key"], json.dumps(record)))
 
-    def _require(self, db, lease):
-        TurnLease(self.store, self.clock).require(db, lease)
+    def _check_lease(self):
+        with self.store.transaction():
+            pass  # opening a write transaction is the check
 
     def _snapshot(self, repo_id, block):
         checks = self.registry["repositories"][repo_id]["checks"]
@@ -370,7 +374,7 @@ class Governance:
             record["base_sha"] = base_sha
             self._save(db, record)
 
-    def intake(self, lease, repo_id, pull, files, base_sha, head_registry=None,
+    def intake(self, repo_id, pull, files, base_sha, head_registry=None,
                merge_base_registry=None, merge_base_sha=None, commits=None):
         """Record eligibility and the trusted-base policy snapshot, or refuse to record."""
         if not isinstance(files, list) or not all(isinstance(path, str) and path for path in files):
@@ -382,7 +386,6 @@ class Governance:
         checks = self._snapshot(repo_id, block)
         key = repo_id + "#" + str(pull["number"])
         with self.store.transaction() as db:
-            self._require(db, lease)
             old = self._load(db, key)
             if old and old["phase"] in STICKY:
                 if old["phase"] == "escalated":
@@ -426,13 +429,12 @@ class Governance:
             self._save(db, record)
             return record
 
-    def verify(self, lease, key, result):
+    def verify(self, key, result):
         """Record the verifier's evidence; a second changes verdict escalates the record.
 
         Renovate cannot act on corrections, so for its PRs the first one already goes to a person."""
         validate("governance-verification", result)
         with self.store.transaction() as db:
-            self._require(db, lease)
             record = self._load(db, key)
             if not record:
                 raise ContractError("Unknown governance record")
@@ -470,9 +472,8 @@ class Governance:
             self._save(db, record)
             return record
 
-    def _step(self, lease, key, head, step, value):
+    def _step(self, key, head, step, value):
         with self.store.transaction() as db:
-            self._require(db, lease)
             record = self._load(db, key)
             if not record or record["head_sha"] != head:
                 raise ContractError("Governance record head moved")
@@ -482,9 +483,8 @@ class Governance:
                 steps.pop("waiting", None)  # an earlier wait was resolved before this merge
             self._save(db, record)
 
-    def _intent(self, lease, key, head, step):
+    def _intent(self, key, head, step):
         with self.store.transaction() as db:
-            self._require(db, lease)
             record = self._load(db, key)
             if not record or record["head_sha"] != head:
                 raise ContractError("Governance record head moved")
@@ -494,41 +494,38 @@ class Governance:
             self._save(db, record)
 
     @contextmanager
-    def _provider_write(self, lease, key, head, app, number, branch, read_base_tip, base_sha):
+    def _provider_write(self, key, head, app, number, branch, read_base_tip, base_sha):
         pull = app.pull(number)
         if ((pull.get("head") or {}).get("sha") != head
                 or (pull.get("base") or {}).get("ref") != branch):
-            self._reset(lease, key, head)
+            self._reset(key, head)
             raise ContractError("PR head or target branch moved; scan and verify again")
         if github.human_veto(github.latest_reviews(app.reviews(number))):
-            self._mutate(lease, key, head, {"phase": "escalated", "reason": "A human requested changes"})
+            self._mutate(key, head, {"phase": "escalated", "reason": "A human requested changes"})
             raise ContractError("A human requested changes; escalate instead of merging")
         if read_base_tip() != base_sha:
-            self._reset(lease, key, head)
+            self._reset(key, head)
             raise ContractError("PR base moved; verify again")
         with self.store.transaction() as db:
-            self._require(db, lease)
             record = self._load(db, key)
             if not record or record["head_sha"] != head or record["phase"] != "awaiting_merge":
                 raise ContractError("Governance authorization changed before provider write")
             yield
 
-    def _mutate(self, lease, key, head, updates):
+    def _mutate(self, key, head, updates):
         with self.store.transaction() as db:
-            self._require(db, lease)
             record = self._load(db, key)
             if not record or record["head_sha"] != head:
                 raise ContractError("Governance record head moved")
             record.update(updates)
             self._save(db, record)
 
-    def _reset(self, lease, key, head):
-        self._mutate(lease, key, head, {"phase": "verifying", "verification": None, "merge_steps": {}})
+    def _reset(self, key, head):
+        self._mutate(key, head, {"phase": "verifying", "verification": None, "merge_steps": {}})
 
-    def _reconcile(self, lease, key, head, reader, repo_url, url, identity):
+    def _reconcile(self, key, head, reader, repo_url, url, identity):
         receipt = reader.confirm(repo_url, url, head, identity)
         with self.store.transaction() as db:
-            self._require(db, lease)
             record = self._load(db, key)
             if not record or record["head_sha"] != head:
                 raise ContractError("Governance record head moved")
@@ -537,14 +534,13 @@ class Governance:
             self._save(db, record)
             return record
 
-    def merge(self, lease, key, app, reader, read_base_tip, clock=time.monotonic, sleep=time.sleep):
+    def merge(self, key, app, reader, read_base_tip, clock=time.monotonic, sleep=time.sleep):
         """Check, approve and merge the exact verified head as the registered Codex App.
 
         Returns the merged record, or {"waiting": True, "reason": ...} when checks had not
         settled; the next coordinator turn reruns it.
         """
         with self.store.transaction() as db:
-            self._require(db, lease)
             record = self._load(db, key)
             if not record:
                 raise ContractError("Unknown governance record")
@@ -565,12 +561,11 @@ class Governance:
                 raise ContractError(refusal + "; scan and verify again")
             # A merge request may have reached GitHub: only read it back, never write again.
             try:
-                return self._reconcile(lease, key, record["head_sha"], reader, repo.get("url"), record["url"],
+                return self._reconcile(key, record["head_sha"], reader, repo.get("url"), record["url"],
                                        repo.get("merge_identity"))
             except ContractError as exc:
                 raise ContractError(refusal + "; no merge to recover: " + str(exc)) from None
         with self.store.transaction() as db:
-            self._require(db, lease)
             record = self._load(db, key)
             verification, head = record.get("verification"), record["head_sha"]
             if not verification or verification.get("verdict") != "pass" or verification.get("head_sha") != head:
@@ -581,40 +576,38 @@ class Governance:
             repo_url, base_sha = repo.get("url"), record["base_sha"]
         author = verification["author"]
         summary = author.capitalize() + " verified " + head + " for " + key + ". " + verification["diff_evidence"]
-        hooks = _GovernanceMergeHooks(self, lease, key, head, app, number, github_app.base_branch(repo),
+        hooks = _GovernanceMergeHooks(self, key, head, app, number, github_app.base_branch(repo),
                                       read_base_tip, base_sha)
         result = merging.run(app, reader, hooks, repo_url=repo_url, number=number, head=head,
                              identity=identity, author=author, summary=summary, clock=clock, sleep=sleep)
         if result["outcome"] == "waiting":
             return {"waiting": True, "reason": result["reason"]}
-        self._step(lease, key, head, "merged", head)
-        return self._reconcile(lease, key, head, reader, repo_url, url, identity)
+        self._step(key, head, "merged", head)
+        return self._reconcile(key, head, reader, repo_url, url, identity)
 
-    def recover(self, lease, key, reader):
+    def recover(self, key, reader):
         """Read back a merge GitHub already made, without any review authority: never a provider write.
 
         `reader.confirm` refuses unless the registered merge App approved and merged the recorded head."""
         with self.store.transaction() as db:
-            self._require(db, lease)
             record = self._load(db, key)
             if not record or record["phase"] != "awaiting_merge":
                 raise ContractError("Only a record awaiting merge can be recovered")
         repo = self.registry["repositories"].get(record["repo"]) or {}
-        return self._reconcile(lease, key, record["head_sha"], reader, repo.get("url"), record["url"],
+        return self._reconcile(key, record["head_sha"], reader, repo.get("url"), record["url"],
                                repo.get("merge_identity"))
 
-    def withdraw(self, lease, key, head, reason):
+    def withdraw(self, key, head, reason):
         """End an unmerged approval: the record leaves the open reviews and its PR is left to a person."""
-        self._mutate(lease, key, head, {"phase": "ineligible", "reason": reason, "verification": None,
+        self._mutate(key, head, {"phase": "ineligible", "reason": reason, "verification": None,
                                         "merge_steps": {}})
 
-    def confirm(self, lease, key, evidence, trees=None):
+    def confirm(self, key, evidence, trees=None):
         """Record Claude's final acceptance of the provider-merged commit.
 
         `trees` comes from the CLI's own Git read, never from the evidence file."""
         validate("governance-completion", evidence)
         with self.store.transaction() as db:
-            self._require(db, lease)
             record = self._load(db, key)
             if not record:
                 raise ContractError("Unknown governance record")
@@ -640,18 +633,17 @@ class Governance:
             return record
 
     def get(self, key):
-        with self.store.transaction() as db:
+        with self.store.transaction(write=False) as db:
             return self._load(db, key)
 
     def list(self):
-        with self.store.transaction() as db:
+        with self.store.transaction(write=False) as db:
             rows = db.execute("SELECT data FROM pr_reviews ORDER BY key").fetchall()
         return [json.loads(row[0]) for row in rows]
 
-    def refresh(self, lease, root, base, git_runner=git_run):
+    def refresh(self, root, base, git_runner=git_run):
         """Fast-forward the checkout only to a recorded governance merge commit."""
-        with self.store.transaction() as db:
-            self._require(db, lease)
+        self._check_lease()
         status = git_runner(root, "status", "--porcelain", "--untracked-files=no")
         if status.returncode or status.stdout.strip():
             raise ContractError("review-refresh requires a clean checkout")
@@ -669,7 +661,6 @@ class Governance:
         if remote_sha == head_sha:
             return {"refreshed": False}
         with self.store.transaction() as db:
-            self._require(db, lease)
             rows = db.execute("SELECT data FROM pr_reviews").fetchall()
             records = [json.loads(row[0]) for row in rows]
         recorded = any(
@@ -684,8 +675,7 @@ class Governance:
         if ancestry.returncode:
             raise ContractError("Base branch moved outside the governance path;"
                                 " a person must update the checkout")
-        with self.store.transaction() as db:
-            self._require(db, lease)
+        self._check_lease()
         merged = git_runner(root, "merge", "--ff-only", remote_sha)
         if merged.returncode:
             raise ContractError("review-refresh could not fast-forward the checkout")
@@ -763,7 +753,7 @@ def _registry_at(reader, name, ref):
         raise ProviderError("Registry at " + ref + " is not valid JSON") from None
 
 
-def _scan_pull(engine, reader, lease, repo_id, repo, name, number, tip):
+def _scan_pull(engine, reader, repo_id, repo, name, number, tip):
     """Read one PR and record it; None for a product repository's PR that is not Renovate's."""
     full = reader.pull(name, number)
     dependency = review_kind(repo) == "dependency_review"
@@ -781,13 +771,13 @@ def _scan_pull(engine, reader, lease, repo_id, repo, name, number, tip):
     elif REGISTRY_PATH in paths:
         inputs["head_registry"] = _registry_at(reader, name, full["head"]["sha"])
         inputs["merge_base_registry"] = _registry_at(reader, name, merge_base_sha)
-    return engine.intake(lease, repo_id, full, paths, tip, **inputs)
+    return engine.intake(repo_id, full, paths, tip, **inputs)
 
 
 SCAN_ERRORS = (ProviderError, ContractError, KeyError, TypeError, AttributeError, IndexError)
 
 
-def _scan_repository(engine, reader, lease, repo_id, repo, name, tip):
+def _scan_repository(engine, reader, repo_id, repo, name, tip):
     """Scan one repository's open PRs and its open records; one bad PR never stops the scan."""
     results, numbers = [], set()
 
@@ -795,7 +785,7 @@ def _scan_repository(engine, reader, lease, repo_id, repo, name, tip):
         try:
             if number is None:
                 raise ProviderError("Malformed pull request")
-            record = _scan_pull(engine, reader, lease, repo_id, repo, name, number, tip)
+            record = _scan_pull(engine, reader, repo_id, repo, name, number, tip)
             if record:
                 results.append(record)
         except SCAN_ERRORS as exc:
@@ -812,7 +802,7 @@ def _scan_repository(engine, reader, lease, repo_id, repo, name, tip):
     return results
 
 
-def scan(engine, reader, registry, lease, root_ok):
+def scan(engine, reader, registry, root_ok):
     """Scan every repository with an enabled review block.
 
     Governance repositories come first: their tip must be this checkout, which is what makes its registry
@@ -827,7 +817,7 @@ def scan(engine, reader, registry, lease, root_ok):
         tip = reader.base_tip(name, github_app.base_branch(repo))
         if not root_ok(tip):
             raise ContractError("Checkout HEAD is not the base branch tip for " + repo_id)
-        results += _scan_repository(engine, reader, lease, repo_id, repo, name, tip)
+        results += _scan_repository(engine, reader, repo_id, repo, name, tip)
     if products and not governed:
         raise ContractError("Dependency review needs a governance repository that proves the registry is trusted")
     for record in engine.list() if governed else []:  # only a registry proven current may withdraw
@@ -835,14 +825,14 @@ def scan(engine, reader, registry, lease, root_ok):
         if (record["phase"] in ("verifying", "changes_requested", "awaiting_merge")
                 and not any(enabled_for(repo, kind) for kind in KINDS) and not merge_attempted(record)):
             # A disabled block is no longer scanned; without this its approvals would stay open forever.
-            engine.withdraw(lease, record["key"], record["head_sha"], "Review block disabled; approval withdrawn")
+            engine.withdraw(record["key"], record["head_sha"], "Review block disabled; approval withdrawn")
             results.append(engine.get(record["key"]))
     for repo_id, repo in products:
         policy(registry, repo_id)
         name = github_app.repo_name(repo["url"])
         try:
             tip = reader.base_tip(name, github_app.base_branch(repo))
-            results += _scan_repository(engine, reader, lease, repo_id, repo, name, tip)
+            results += _scan_repository(engine, reader, repo_id, repo, name, tip)
         except SCAN_ERRORS as exc:
             results.append({"repo": repo_id, "number": None, "retry": True, "error": str(exc)})
     return {"records": results}
@@ -917,13 +907,12 @@ def _gap_status(engine, reader, repo_id, name, head, tip):
     }
 
 
-def gaps(engine, reader, registry, lease, head):
+def gaps(engine, reader, registry, head):
     """Record how far the checkout is behind each governance repo without touching records."""
     statuses = []
     enabled = [(repo_id, repo) for repo_id, repo in registry["repositories"].items()
                if (repo.get("governance_review") or {}).get("enabled") is True]
     with engine.store.transaction() as db:
-        engine._require(db, lease)
         if enabled:
             marks = ",".join("?" for _ in enabled)
             db.execute("DELETE FROM scan_state WHERE repo NOT IN (" + marks + ")",
@@ -932,7 +921,6 @@ def gaps(engine, reader, registry, lease, head):
             db.execute("DELETE FROM scan_state")
     for repo_id, repo in enabled:
         with engine.store.transaction() as db:
-            engine._require(db, lease)
             db.execute("INSERT OR REPLACE INTO scan_state(repo, data) VALUES(?,?)",
                        (repo_id, json.dumps({"repo": repo_id, "head": head,
                                              "checked_at": engine.clock(),
@@ -952,7 +940,6 @@ def gaps(engine, reader, registry, lease, head):
                       "current": False, "error": str(exc)}
         statuses.append(status)
         with engine.store.transaction() as db:
-            engine._require(db, lease)
             db.execute("INSERT OR REPLACE INTO scan_state(repo, data) VALUES(?,?)",
                        (repo_id, json.dumps(status)))
     return {"gaps": statuses}

@@ -387,7 +387,7 @@ def review_refresh(store, registry, args):
     bases = {github_app.base_branch(repo) for _, repo in enabled}
     if current not in bases:
         raise ContractError("Checkout is not on a governance base branch")
-    return governance.Governance(store, registry).refresh(args.lease, ROOT, current,
+    return governance.Governance(store, registry, lease=args.lease).refresh(ROOT, current,
                                                          governance.git_run)
 
 
@@ -425,8 +425,8 @@ def review_scan(store, registry, args, reader=None):
     def root_ok(tip):
         return tip == checkout
 
-    engine = governance.Governance(store, registry)
-    return governance.scan(engine, reader or governance.GitHubReader(), registry, args.lease, root_ok)
+    engine = governance.Governance(store, registry, lease=args.lease)
+    return governance.scan(engine, reader or governance.GitHubReader(), registry, root_ok)
 
 
 def review_gap(store, registry, args):
@@ -439,8 +439,8 @@ def review_gap(store, registry, args):
                           capture_output=True, text=True, check=False)
     if head.returncode:
         raise ContractError("review-gap cannot read checkout HEAD")
-    engine = governance.Governance(store, registry)
-    return governance.gaps(engine, governance.GitHubReader(), registry, args.lease,
+    engine = governance.Governance(store, registry, lease=args.lease)
+    return governance.gaps(engine, governance.GitHubReader(), registry,
                            head.stdout.strip())
 
 
@@ -460,7 +460,7 @@ def review_inspect(store, registry, args):
 
 
 def review_merge(store, registry, args):
-    engine = governance.Governance(store, registry)
+    engine = governance.Governance(store, registry, lease=args.lease)
     record = engine.get(args.key)
     if not record:
         raise ContractError("Unknown governance record")
@@ -475,7 +475,7 @@ def review_merge(store, registry, args):
     except ContractError as refusal:
         # Without review authority only a read-back is left: a merge GitHub already made keeps its receipt.
         try:
-            return engine.recover(args.lease, args.key, github.GitHub())
+            return engine.recover(args.key, github.GitHub())
         except ContractError as exc:
             raise ContractError(str(refusal) + "; no merge to recover: " + str(exc)) from None
     blockers = github_app.problems(repo)
@@ -489,7 +489,7 @@ def review_merge(store, registry, args):
     def read_base_tip():
         return reader.base_tip(name, github_app.base_branch(repo))
 
-    return engine.merge(args.lease, args.key, github_app.RepoApp(repo, "merge"),
+    return engine.merge(args.key, github_app.RepoApp(repo, "merge"),
                         github.GitHub(), read_base_tip)
 
 
@@ -508,7 +508,7 @@ def run_checks(manager, store, registry, args):
 
 
 def review_commands(store, registry, args):
-    engine = governance.Governance(store, registry)
+    engine = governance.Governance(store, registry, lease=getattr(args, "lease", None))
     if args.command == "review-refresh":
         return review_refresh(store, registry, args)
     if args.command == "review-scan":
@@ -525,12 +525,12 @@ def review_commands(store, registry, args):
     if args.command == "review-inspect":
         return review_inspect(store, registry, args)
     if args.command == "review-verify":
-        return engine.verify(args.lease, args.key, read(args.file))
+        return engine.verify(args.key, read(args.file))
     if args.command == "review-merge":
         return review_merge(store, registry, args)
     if args.command == "review-confirm":
         report = read(args.file)
-        return engine.confirm(args.lease, args.key, report, trees=completion_trees(args, report))
+        return engine.confirm(args.key, report, trees=completion_trees(args, report))
     raise ContractError("Unknown command: " + args.command)
 
 
