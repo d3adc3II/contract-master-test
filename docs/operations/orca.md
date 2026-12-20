@@ -425,6 +425,11 @@ still stops for escalation; an optional failure does not. Checks still pending a
 HANDOFF and rerun the merge next turn. A rerun skips the check and approval GitHub
 already has.
 
+Remove a verification checkout when its verdict is recorded, one command for each
+checkout: `rm -rf /full/path/to/checkout`. Write the path out in full, with no
+variables, loops or globs: Claude Code stops `rm -rf "$D/$x"` with a permission
+prompt, which fails an unattended run (D3S-286).
+
 Never run `agy` or `codex exec` directly in a turn: the guard refuses both and allows
 only the two wrappers. Never use `--dangerously-skip-permissions` or Codex's bypass flag.
 One XHigh verification costs about 2-3% of the weekly Gemini quota; Ops watch and PR

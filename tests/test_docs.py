@@ -65,6 +65,13 @@ class OrcaUpgradeGateDocsTests(unittest.TestCase):
         self.assertNotIn("It has not yet run against a real Dispatch", plan)
 
 
+class CheckoutCleanupDocsTests(unittest.TestCase):
+    def test_orca_md_gives_a_removal_command_without_variables(self):
+        orca = flat(read("docs/operations/orca.md"))
+        self.assertIn("`rm -rf /full/path/to/checkout`", orca)
+        self.assertIn("no variables, loops or globs", orca)
+
+
 class RenovateRunnerDocsTests(unittest.TestCase):
     def test_orca_md_says_how_it_runs_and_what_it_cannot_do(self):
         text = flat(read("docs/operations/orca.md"))
