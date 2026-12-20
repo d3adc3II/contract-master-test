@@ -283,6 +283,8 @@ class AgentInstructionTests(unittest.TestCase):
         self.assertIn("\n## Other Repos\n", text)
         pointers = text.partition("\n## Other Repos\n")[2]
         self.assertIn("Read a repo's own AGENTS.md before working in it.", pointers)
+        self.assertIn("Local checkouts can be stale: run `git fetch` and read `origin/main` before "
+                      "relying on one.", flat(pointers))  # D3S-282
         for repo in ("d3hl/pve-orchenv", "d3hl/subscription-tracker", "d3-corp/cf-mcp-gw",
                      "d3-corp/corp-integrated-dashboard", "d3hl/dotfiles"):
             name = repo.split("/")[1]

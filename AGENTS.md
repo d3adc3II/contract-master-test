@@ -50,6 +50,7 @@ Contracts, security and operations:
 ## Other Repos
 
 Read a repo's own AGENTS.md before working in it.
+Local checkouts can be stale: run `git fetch` and read `origin/main` before relying on one.
 
 - pve-orchenv (Proxmox VE bare-metal provisioning): `../pve-orchenv`. Clone from https://github.com/d3hl/pve-orchenv if missing.
 - subscription-tracker (self-hosted subscription dashboard and reminders): `../subscription-tracker`. Clone from https://github.com/d3hl/subscription-tracker if missing.
