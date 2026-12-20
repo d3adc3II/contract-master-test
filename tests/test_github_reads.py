@@ -178,8 +178,9 @@ class ChecksTests(unittest.TestCase):
         self.assertEqual(self.checks(runs, statuses), {"pending": ["e2e", "review"], "failed": ["legacy", "tests"]})
 
     def test_check_runs_reply_must_hold_a_list(self):
-        with self.assertRaises(ProviderError):
-            github.RepoReads(REPO, lambda path: {"message": "bad"}).checks(B)
+        for reply in ({"message": "bad"}, [run(1, "tests", conclusion="failure")]):
+            with self.subTest(reply=reply), self.assertRaises(ProviderError):
+                github.RepoReads(REPO, lambda path: reply).checks(B)
 
     def test_required_checks_are_rulesets_and_branch_protection(self):
         rules = [{"type": "deletion"}, {"type": "required_status_checks", "parameters": {"required_status_checks": [

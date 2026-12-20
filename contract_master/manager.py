@@ -913,7 +913,7 @@ class Manager:
         with self.store.transaction(write=False) as db:
             task = self._settleable(db, task_id, token, evidence)
         reads = github.RepoReads(task["policy"]["url"], get)
-        facts = reads.pull_facts(github.pr_number(reads, evidence["pr_url"]))
+        facts = reads.pull_facts(github.pr_number(reads.url, evidence["pr_url"]))
         if evidence["state"] == "merged":
             agrees = facts["merged"] and facts["merged_by"] == evidence["actor"]
         else:
@@ -938,7 +938,7 @@ class Manager:
         if task["blocked"] != "Issue is closed":
             raise ContractError("Only a task whose issue is closed can settle outside the manager")
         try:
-            github.pr_number(github.RepoReads(task["policy"]["url"], None), evidence["pr_url"])
+            github.pr_number(task["policy"]["url"], evidence["pr_url"])
         except ContractError:
             raise ContractError("PR must belong to the registered repository") from None
         own = (task.get("pull_request") or {}).get("url")

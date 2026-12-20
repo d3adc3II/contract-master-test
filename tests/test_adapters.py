@@ -407,6 +407,12 @@ class AdapterTests(WorkflowFixture):
         provider.reviews = [codex_review("APPROVED"), human_review("CHANGES_REQUESTED"), human_review("APPROVED")]
         self.assertEqual(provider.confirm(REPO, url, B, CODEX)["merger"], CODEX["login"])
 
+    def test_merge_without_a_merge_commit_is_refused(self):
+        provider = CodexProvider()
+        get = provider.get
+        provider.get = lambda path: dict(get(path), merge_commit_sha=None) if "/reviews" not in path else get(path)
+        with self.assertRaises(ContractError): provider.confirm(REPO, "https://github.com/example/repo/pull/1", B, CODEX)
+
     def test_null_merged_by_is_a_clean_refusal(self):
         provider = CodexProvider(); provider.merger = None
         with self.assertRaises(ContractError): provider.confirm(REPO, "https://github.com/example/repo/pull/1", B, CODEX)

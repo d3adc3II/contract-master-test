@@ -71,7 +71,7 @@ class RepoReads:
             if page > MAX_PAGES:
                 raise ProviderError("GitHub list has more than " + str(MAX_PAGES) + " pages")
             reply = self._repo(path + separator + "per_page=" + str(PAGE_SIZE) + "&page=" + str(page))
-            batch = reply.get(key) if key and isinstance(reply, dict) else reply
+            batch = (reply.get(key) if isinstance(reply, dict) else None) if key else reply
             if not isinstance(batch, list):
                 raise ProviderError("GitHub list response is not a list")
             result.extend(batch)
@@ -225,9 +225,10 @@ def gh_get(path):
         raise ProviderError("GitHub read returned invalid JSON; preserve review state") from None
 
 
-def pr_number(reads, pr_url):
-    """The number of a PR URL that belongs to the repository `reads` reads."""
-    match = re.fullmatch(r"https://github.com/" + re.escape(reads.name) + r"/pull/([1-9][0-9]*)", str(pr_url))
+def pr_number(repository_url, pr_url):
+    """The number of a PR URL that belongs to the registered repository."""
+    match = re.fullmatch(r"https://github.com/" + re.escape(repo_name(repository_url)) + r"/pull/([1-9][0-9]*)",
+                         str(pr_url))
     if not match:
         raise ContractError("PR must belong to registered repository")
     return int(match[1])
@@ -237,10 +238,10 @@ def confirm(reads, pr_url, accepted_commit, merge_identity):
     """Confirm the Codex App approved and merged the exact accepted head; a human may still veto."""
     if not merge_identity or not merge_identity.get("login") or not merge_identity.get("type"):
         raise ContractError("Codex merge identity is not configured for this repository")
-    number = pr_number(reads, pr_url)
+    number = pr_number(reads.url, pr_url)
     pull = reads.pull(number)
     codex_merge = pull.merged_by == (merge_identity["login"], merge_identity["type"])
-    if not pull.merged or pull.head_sha != accepted_commit or not codex_merge:
+    if not pull.merged or pull.head_sha != accepted_commit or not codex_merge or not pull.merge_commit_sha:
         raise ContractError("Codex merge of current accepted head is not confirmed")
     reviews = reads.reviews(number)
     if not reviews.approved_by(merge_identity, accepted_commit):
