@@ -10,7 +10,7 @@ flowchart TD
   A -->|no| O
   O --> C[Claude investigates and plans]
   C --> D[DeepSeek implements and tests]
-  D --> PR[Manager runs registry checks and opens the PR]
+  D --> PR[Manager opens the PR and runs registry checks]
   PR --> V[Antigravity verifies independently]
   V -->|blocking corrections, one rework| D
   V -->|second unresolved verification| E[Human escalation]
@@ -23,21 +23,22 @@ flowchart TD
 
 - **Issues.** Claude writes Linear issues only in a chat session with a person, never
   during a coordinator turn. Claude labels each one `needs-approval`, and only a person
-  removes that label. Parents, `manual` issues and incomplete issues are not queued
+  removes that label. Held, parent, `manual` and incomplete issues are among those not queued
   ([intake](docs/policies/workflow.md#intake)).
-- **Roles.** Claude plans and decides completion; it does not implement or merge.
+- **Roles.** For Linear tasks, Claude plans and decides completion; it does not implement or merge.
   DeepSeek implements, Antigravity verifies and the Codex App (`d3hl-codex`) merges.
   A person handles escalations and can veto a PR
   ([boundaries](docs/policies/workflow.md#boundaries)).
 - **Attempts.** A task gets at most two implementation attempts
   ([phase gates](docs/policies/workflow.md#phase-gates)).
-- **Linear writes.** Plans, comments, status, Done and HANDOFF go through the manager
-  outbox.
+- **Linear writes.** Workflow writes (plans, comments, status, Done and HANDOFF) go
+  through the manager outbox
+  ([Claude-written issues](docs/policies/workflow.md#claude-written-issues)).
 - **Governance and dependency PRs.** Registered registry, documentation and Renovate PRs
   get the same checks, verification and Codex App merge, with no task and no Linear write
   ([governance PRs](docs/policies/workflow.md#governance-prs)).
-- **Changing contract-master itself.** A person asks Claude directly; the change is
-  tracked as a `manual` issue and never queued
+- **Changing contract-master itself.** A person asks Claude directly and Claude
+  implements; the change is tracked as a `manual` issue and never queued
   ([manual manager changes](docs/policies/skills.md#manual-manager-changes)).
 
 Start with [AGENTS.md](AGENTS.md). This repository contains policies, schemas,
@@ -67,7 +68,7 @@ implementation [D3S-99](https://linear.app/d3space/issue/D3S-99).
 
 Automation is enabled: one Orca scheduled automation on ntnsg-rh3 runs the
 [coordinator turn](docs/operations/coordinator-prompt.md). It ticks every two hours from
-12:00 to 20:00 SGT, completes at most two turns a day and skips a tick with nothing to do
+12:00 to 20:00 SGT, completes at most two scheduled turns a day and skips a tick with nothing to do
 ([settings](config/orca-automation.json)). DeepSeek runs on a sandboxed
 [worker host](docs/operations/worker-host.md) (`worker` on `alma-worker`). Reviewed
 master commits are pinned in the registry. [Activation gates](docs/operations/pilot.md)
