@@ -31,12 +31,21 @@ READ_ONLY_AGENTS = {"Explore", "Plan", "claude-code-guide", "web-fetch"}
 SEPARATORS = {"&&", "||", ";", "|", "&", "|&", "(", ")"}
 GIT_OPTIONS_WITH_VALUE = {"-C", "-c", "--git-dir", "--work-tree", "--namespace"}
 LINEAR_MCP_MATCHER = "mcp__.*[Ll][Ii][Nn][Ee][Aa][Rr].*"
-# Older Linear MCP servers name reads `get_issue`, current ones `RetrieveEntities`. A name that
-# starts with no read verb is refused as a write; `Check` alone is not a read verb.
-LINEAR_READ_TOOL_RE = re.compile(
-    r"(?:get|list|search|extract)_"
-    r"|(?:Aggregate|Describe|Extract|Get|List|Query|Read|Retrieve|Search|View)[A-Z]"
-    r"|CheckTriageResponsibility$")
+# Older Linear MCP servers name reads `get_issue`; current ones use the exact names below. Any
+# other name is refused as a write, so a new read tool stays blocked until it is added here.
+LINEAR_READ_PREFIXES = ("get_", "list_", "search_", "extract_")
+LINEAR_READ_TOOLS = frozenset("""
+AggregateInitiatives AggregateProjects CheckTriageResponsibility DescribeEntityTypes ExtractImages
+GetCurrentUser GetProjectUpdateDraft GetPullRequestCheckLogs GetPullRequestDiff GetPullRequestFile
+GetRiskAssessment ListAutomationRepositories ListAutomations ListCycles ListDocumentTemplates
+ListDocuments ListEligibleTeamsForSkillSharing ListInboxNotifications ListInitiativeLabels
+ListInitiativeUpdates ListInitiativeViews ListInitiativesInView ListIssueLabels ListIssueTemplates
+ListIssueViews ListIssues ListProjectLabels ListProjectTemplates ListProjectUpdates ListProjectViews
+ListProjects ListPullRequests ListReleaseNotes ListReleasePipelines ListReleases ListReviewCriteria
+ListTeamMembers ListTeamResources ListTeams ListUserSkills ListUsers ListWorkspaceResources
+QueryInitiativeActivity QueryIssueActivity QueryProjectActivity ReadFile ReadSkillGuide
+RetrieveEntities SearchDocumentation SearchEntities ViewImage
+""".split())
 LINEAR_READ_COMMANDS = {"issue", "list-issues", "list", "search", "team", "project", "--help", "-h"}
 LINEAR_VALUE_OPTIONS = {"--workspace", "--environment", "--pairing-code"}
 ORCA_ENV_RE = re.compile(r"^\$\{?ORCA(?:_CLI_COMMAND)?(?::-[^}]*)?\}?$")
@@ -117,7 +126,8 @@ def check(event, root=ROOT):
         return ("Blocked a " + kind + " subagent: only read-only subagents (" + ", ".join(sorted(READ_ONLY_AGENTS))
                 + ") run in a coordinator turn. " + HANDOFF)
     if (tool or "").startswith("mcp__") and "linear" in tool.lower():
-        return None if LINEAR_READ_TOOL_RE.match(tool.rsplit("__", 1)[-1]) else LINEAR_WRITE
+        name = tool.rsplit("__", 1)[-1]
+        return None if name in LINEAR_READ_TOOLS or name.startswith(LINEAR_READ_PREFIXES) else LINEAR_WRITE
     if tool in EDIT_TOOLS:
         return _check_edit(tool_input.get("file_path") or tool_input.get("notebook_path"), event.get("cwd"))
     if tool == "Bash":

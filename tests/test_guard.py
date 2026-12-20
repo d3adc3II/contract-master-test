@@ -191,7 +191,8 @@ class GuardTests(unittest.TestCase):
 
     def test_unknown_linear_mcp_names_are_blocked(self):
         for name in ("FrobnicateIssue", "Listen", "Getaway", "get", "List", "CheckOffIssue",
-                     "CheckTriageResponsibilityAndAssign", "searchEntities", ""):
+                     "CheckTriageResponsibilityAndAssign", "searchEntities", "",
+                     "GetOrCreateIssue", "GetAndDeleteIssue", "ListAndArchive", "ReadAndMarkInbox"):
             with self.subTest(tool=name):
                 self.assertIsNotNone(self.blocked({"tool_name": "mcp__linear__" + name, "tool_input": {}}))
 

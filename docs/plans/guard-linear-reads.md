@@ -11,17 +11,16 @@ servers now use names like `SearchEntities`.
 
 ## Design
 
-1. `contract_master/guard.py` also accepts names that start with a read verb followed by a
-   capital letter: Aggregate, Describe, Extract, Get, List, Query, Read, Retrieve, Search,
-   View.
-2. `CheckTriageResponsibility` is accepted by its full name, because "Check" can also mean
-   a write.
-3. Every other name stays refused, including verbs the guard does not know. The old
-   prefixes work as before.
+1. `contract_master/guard.py` also accepts the exact names of the 51 read tools that both
+   servers exposed on 2026-12-20 (`LINEAR_READ_TOOLS`).
+2. Every other name stays refused, including read-like ones such as `GetOrCreateIssue`.
+3. The old prefixes work as before (`LINEAR_READ_PREFIXES`).
 
-Rejected: a list of exact read names. It is stricter, but each new read tool would be
-refused again until someone adds it. The guard is a rail for an honest agent, and the old
-rule already trusted verbs.
+Rejected: matching on read verbs such as `Get` or `List`. New read tools would pass without
+a change here, but so would an unknown write tool named like a read. The cost of the list
+is that a new read tool stays blocked during a turn until someone adds it.
+
+This replaces the Linear MCP read rule in `claude-authored-issues.md`.
 
 ## Not in this change
 
@@ -31,4 +30,4 @@ rule already trusted verbs.
 ## Tests
 
 `tests/test_guard.py` checks all 51 read tools that both servers exposed on 2026-12-20,
-at least one write tool per write verb, and unknown or near-miss names.
+at least one write tool per write verb, and unknown, near-miss and read-like names.
