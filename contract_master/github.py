@@ -1,7 +1,7 @@
 """GitHub reads and what they mean. No review, merge or write operations exist here.
 
-`RepoReads` reads one repository through a `get(path)` adapter: `gh_get` (the `gh` CLI) or the
-merge App's token. Callers get fixed values (`Pull`, `Reviews`), never GitHub's JSON.
+`RepoReads` reads one repository through a `get(path)` adapter, such as `gh_get` (the `gh` CLI).
+PR and review replies come back as fixed values (`Pull`, `Reviews`), so callers never read their JSON.
 """
 import base64
 import collections
@@ -117,16 +117,17 @@ class RepoReads:
     def base_tip(self, branch):
         return self._repo("/commits/" + urllib.parse.quote(branch, safe=""))["sha"]
 
-    def compare(self, base_sha, head_sha):
+    def merge_base(self, base_sha, head_sha):
         """The merge base of two commits."""
-        merge = self.compare_commits(base_sha, head_sha).get("merge_base_commit")
+        merge = self.compare(base_sha, head_sha).get("merge_base_commit")
         sha = merge.get("sha") if isinstance(merge, dict) else None
         if (not isinstance(sha, str) or len(sha) != 40
                 or any(character not in "0123456789abcdef" for character in sha)):
             raise ProviderError("Incomplete compare result")
         return sha
 
-    def compare_commits(self, base_sha, head_sha):
+    def compare(self, base_sha, head_sha):
+        """GitHub's comparison of two commits: commits, files and the merge base."""
         value = self._repo("/compare/" + base_sha + "..." + head_sha)
         if not isinstance(value, dict):
             raise ProviderError("Incomplete compare result")
@@ -167,7 +168,7 @@ def latest_reviews(reviews):
 
 def approved_by(latest, identity, commit):
     review = latest.get((identity["login"], identity["type"]))
-    return bool(review) and review["state"] == "APPROVED" and review["commit_id"] == commit
+    return bool(review) and review["state"] == "APPROVED" and review.get("commit_id") == commit
 
 
 def human_veto(latest):

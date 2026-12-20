@@ -103,6 +103,7 @@ class PagingTests(unittest.TestCase):
             "reviews": (lambda reads: reads.reviews(7), reviews),
             "files": (lambda reads: reads.files(7), [{"filename": "a"}] * 100),
             "commits": (lambda reads: reads.commits(7), [{"sha": A}] * 100),
+            "check runs": (lambda reads: reads.checks(B), {"check_runs": [run(1, "tests")] * 100}),
         }
         for name, (read, page) in reads_of.items():
             with self.subTest(read=name):
@@ -115,6 +116,19 @@ class PagingTests(unittest.TestCase):
                     with self.assertRaises(ProviderError):
                         read(github.RepoReads(REPO, get))
                 self.assertEqual(len(asked), 2)
+
+    def test_commit_statuses_refuse_after_the_page_cap(self):
+        asked = []
+
+        def get(path):
+            asked.append(path)
+            if "/check-runs" in path:
+                return {"check_runs": []}
+            return {"statuses": [{"context": "ci", "state": "success"}] * 100}
+        with unittest.mock.patch.object(github, "MAX_PAGES", 2):
+            with self.assertRaises(ProviderError):
+                github.RepoReads(REPO, get).checks(B)
+        self.assertEqual(len([path for path in asked if "/status?" in path]), 2)
 
     def test_a_list_reply_that_is_not_a_list_is_refused(self):
         with self.assertRaises(ProviderError):
@@ -142,6 +156,11 @@ class ReviewsTests(unittest.TestCase):
                                review("codex[bot]", "Bot", "APPROVED"), review("codex[bot]", "Bot", "DISMISSED"))
         self.assertFalse(reviews.veto)
         self.assertFalse(reviews.approved_by(CODEX, B))
+
+    def test_an_approval_without_a_commit_approves_nothing(self):
+        approval = review("codex[bot]", "Bot", "APPROVED")
+        del approval["commit_id"]
+        self.assertFalse(self.reviews(approval).approved_by(CODEX, B))
 
     def test_a_bot_cannot_veto(self):
         self.assertFalse(self.reviews(review("other[bot]", "Bot", "CHANGES_REQUESTED")).veto)

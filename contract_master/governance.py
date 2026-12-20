@@ -705,7 +705,7 @@ def _scan_pull(engine, reads, repo_id, repo, number, tip):
         if not any((a["login"], a["type"]) == tuple(full.author) for a in repo["dependency_review"]["authors"]):
             return None
     paths = changed_paths(full, reads.files(number))
-    merge_base_sha = reads.compare(tip, full.head_sha)
+    merge_base_sha = reads.merge_base(tip, full.head_sha)
     inputs = {"merge_base_sha": merge_base_sha}
     if dependency:
         inputs["commits"] = pr_commits(full, reads.commits(number))
@@ -801,7 +801,7 @@ def _merged_commits(store, repo_id):
 
 
 def _gap_status(engine, reads, repo_id, head, tip):
-    compare = reads.compare_commits(head, tip)
+    compare = reads.compare(head, tip)
     commits = compare.get("commits") or []
     by_sha = {commit.get("sha"): commit for commit in commits if isinstance(commit, dict)}
     chain, sha, seen = [], tip, set()
