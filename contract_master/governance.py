@@ -615,7 +615,7 @@ class Governance:
     def withdraw(self, key, head, reason):
         """End an unmerged approval: the record leaves the open reviews and its PR is left to a person."""
         self._mutate(key, head, {"phase": "ineligible", "reason": reason, "verification": None,
-                                        "merge_steps": {}})
+                                 "merge_steps": {}})
 
     def confirm(self, key, evidence, trees=None):
         """Record Claude's final acceptance of the provider-merged commit.

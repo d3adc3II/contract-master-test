@@ -387,8 +387,7 @@ def review_refresh(store, registry, args):
     bases = {github_app.base_branch(repo) for _, repo in enabled}
     if current not in bases:
         raise ContractError("Checkout is not on a governance base branch")
-    return governance.Governance(store, registry, lease=args.lease).refresh(ROOT, current,
-                                                         governance.git_run)
+    return governance.Governance(store, registry, lease=args.lease).refresh(ROOT, current, governance.git_run)
 
 
 def checkout_head(args, command):
@@ -489,8 +488,7 @@ def review_merge(store, registry, args):
     def read_base_tip():
         return reader.base_tip(name, github_app.base_branch(repo))
 
-    return engine.merge(args.key, github_app.RepoApp(repo, "merge"),
-                        github.GitHub(), read_base_tip)
+    return engine.merge(args.key, github_app.RepoApp(repo, "merge"), github.GitHub(), read_base_tip)
 
 
 def run_checks(manager, store, registry, args):
