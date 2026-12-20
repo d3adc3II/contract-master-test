@@ -27,6 +27,7 @@
         "docs/operations/orca.md"
       ],
       "allowed_scope": [
+        "docs/architecture",
         "docs/knowledge"
       ],
       "checks": {

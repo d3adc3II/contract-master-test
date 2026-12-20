@@ -72,7 +72,7 @@ pve-orchenv 2026-11-07; subscription-tracker 2026-11-29):
 
 | Repository | Linear project | Label | Allowed scope | Checks |
 |---|---|---|---|---|
-| `d3hl/contract-master` | Contract Master Automation | none | `docs/knowledge` | `unit` |
+| `d3hl/contract-master` | Contract Master Automation | none | `docs/architecture`, `docs/knowledge` | `unit` |
 | `d3-corp/cf-mcp-gw` | Cloudflare MCP Gateway | `repo:cf-mcp-gw` | root plan/runbook `*.md`, `docs`, `package.json`, `package-lock.json`, `pilot.example.json` | `typecheck`, `docs`, `secrets`, `tests` |
 | `d3-corp/action1-dashboard` | Action1 Dashboard | `repo:action1-dashboard` | `README.md`, `VALIDATION.md`, `CLOUDFLARE.md`, `features.md`, `dashboard/README.md`, `docs`, `package.json`, `package-lock.json`, `src`, `test` | `test` |
 | `d3-corp/corp-integrated-dashboard` | Corp Integrated Dashboard | `repo:corp-integrated-dashboard` | `README.md`, `docs`, `src`, `server`, `package.json`, `package-lock.json`, `mcp-app.html`, `vite.mcp.config.ts` | `typecheck`, `build` |
