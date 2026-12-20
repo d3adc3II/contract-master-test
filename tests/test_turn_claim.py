@@ -1,11 +1,13 @@
 """`turn-claim` hands the precheck's lease to exactly one turn (D3S-283, docs/plans/precheck-lease-claim.md)."""
 import json
 import os
+import sqlite3
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from contract_master import preflight
 from contract_master.contracts import ROOT
@@ -94,6 +96,15 @@ class ClaimTests(unittest.TestCase):
 
     def test_missing_file_is_refused(self):
         self.assertRefused()
+
+    def test_unexpected_error_puts_the_result_back_for_a_retry(self):
+        lease = self.turns.start()["lease"]
+        self.write(lease)
+        with mock.patch.object(self.turns, "require", side_effect=sqlite3.OperationalError("database is locked")):
+            with self.assertRaises(sqlite3.OperationalError):
+                self.claim()
+        self.assertFalse(self.taken.exists())
+        self.assertEqual(self.claim()["lease"], lease)
 
     def test_command_reads_the_file_the_precheck_writes(self):
         precheck = json.loads((ROOT / "config/orca-automation.json").read_text())["precheck"]

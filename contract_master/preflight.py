@@ -99,6 +99,10 @@ def claim(lease_api, held):
     except ContractError:
         taken.unlink()
         return _unclaimed("the precheck's lease is no longer live")
+    except BaseException:
+        # For example a locked database: the lease may still be live, so let the turn claim again.
+        os.replace(taken, held)
+        raise
     return {"claimed": True, "lease": lease, "reason": reason, "file": str(taken)}
 
 

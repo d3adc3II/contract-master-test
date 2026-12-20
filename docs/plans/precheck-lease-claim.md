@@ -24,7 +24,8 @@ Manual manager change (`docs/policies/skills.md`, "Manual manager changes"). Tra
    expired or replaced lease is refused.
 3. Print `{"claimed": true, "lease", "reason", "file"}`; the turn reads the results from `file`.
    Otherwise remove the renamed file and print `{"claimed": false, ...}`; the turn then runs
-   `preflight --hold` as before.
+   `preflight --hold` as before. An unexpected error, such as a locked database, puts the file
+   back so the turn can claim again.
 
 The output is short, so `transcripts.py` finds `"claimed": true` in the session and counts it as
 a turn start.

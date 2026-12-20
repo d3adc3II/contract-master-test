@@ -134,8 +134,8 @@ left by a crashed turn, wait for it to expire rather than deleting it.
 
 The same settings file runs `python3 -m contract_master.followup_hook` on every
 `UserPromptSubmit`. When the session's transcript shows a successful `turn-end` (its
-result says `"released": true`) after a `turn-start` that got the lease, and no later
-`turn-start`, the person sees a warning to start a new session or run `/clear` (or
+result says `"released": true`) after a `turn-start`, `turn-claim` or `preflight` that
+opened the turn, and none of them later, the person sees a warning to start a new session or run `/clear` (or
 `/compact` or `/effort low` before a small clean-up), and Claude gets one line saying
 the same. It only warns: the prompt always runs, and any error exits 0 with no output.
 A grep, a quoted command or a refused call does not count, so chat sessions are not
@@ -149,13 +149,14 @@ new result to a `.part` file and renames it, so a reader never sees partial JSON
 fails the precheck, so no turn starts, and `preflight` releases the lease itself. Work keeps the
 lease and starts the turn.
 
-The turn runs `turn-claim` (D3S-283, [plan](../plans/precheck-lease-claim.md)), which renames the
-file to `preflight-claimed.json`, so only one session gets it, and refuses a lease that is no
-longer live. On `"claimed": true` the turn uses the claimed file's `brief`, `reconcile`, `gaps`,
-`scan` and `reviews` instead of rerunning them; otherwise it runs `preflight --hold`. "Run now"
-skips the precheck, so a manual run usually claims nothing. Orca marks a manual run `completed`
-at the agent's first pause, so its saved output can stop at "preflight is running" although the
-session finishes later: read the session's terminal or transcript for the outcome. A turn that never finishes leaves its lease to expire 60
+The turn runs `turn-claim` (D3S-283, [plan](../plans/precheck-lease-claim.md)), which
+renames the file to `preflight-claimed.json`, so only one session gets it, and refuses a
+lease that is no longer live. On `"claimed": true` the turn uses the claimed file's `brief`,
+`reconcile`, `gaps`, `scan` and `reviews` instead of rerunning them; otherwise it runs
+`preflight --hold`. "Run now" skips the precheck, so a manual run usually claims nothing.
+Orca marks a manual run `completed` at the agent's first pause, so its saved output can stop
+at "preflight is running" although the session finishes later: read the session's terminal
+or transcript for the outcome. A turn that never finishes leaves its lease to expire 60
 minutes after its last leased write, which can block the next tick for up to an hour. The
 precheck timeout is Orca's 600 s cap; measure the work path on ntnsg-rh3 before a live edit.
 

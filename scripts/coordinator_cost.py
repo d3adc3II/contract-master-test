@@ -3,7 +3,8 @@
 
 Used for the baseline and the Phase 4 comparison in docs/plans/coordinator-token-reduction.md.
 A session counts when one of its Bash calls ran `python3 -m contract_master turn-start` as a command
-and got the lease back (`"lease": "<hex>"` in that call's result); a refused turn-start, a grep or a
+and got the lease back (`"lease": "<hex>"` in that call's result), claimed the precheck's lease with
+`turn-claim`, or ran `preflight` (contract_master/transcripts.py); a refused turn-start, a grep or a
 chat session that only quotes the command does not count. Usage is deduplicated by request ID
 across sessions: a resumed session copies the earlier transcript, so each request goes to the session that started
 first (then ended first). Each session is split at its first `turn-end` command (a grep or quote does not count): "after" is what follow-ups
