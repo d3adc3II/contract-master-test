@@ -3,6 +3,13 @@
 The language of the contract-master loop: how a Linear issue becomes a task, gets
 implemented, verified and merged, and where a person still steps in.
 
+## Repositories
+
+**Home Repo**:
+The repository agents start from: it holds the shared instructions and points at the
+other repositories. It does not own their code or docs.
+_Avoid_: monorepo
+
 ## Work items
 
 **Task**:
