@@ -1111,6 +1111,20 @@ class PhaseChangeTests(GovernanceFixture):
 
 
 class VerifyAndMergeTests(GovernanceFixture):
+    def test_unreadable_pr_keeps_the_verification_and_writes_nothing(self):
+        for broken in ({"head": None}, {"base": None}):
+            with self.subTest(broken=broken):
+                self.setUp()
+                self.verified()
+                app = self.app()
+                app.pulls[1].update(broken)
+                with self.assertRaisesRegex(ProviderError, "unreadable"):
+                    self.merge(app)
+                record = self.gov.get(KEY)
+                self.assertEqual(record["phase"], "awaiting_merge")
+                self.assertEqual(record["verification"]["verdict"], "pass")
+                self.assertEqual(app.writes, [])
+
     def test_verify_rejects_stale_head_missing_criterion_and_wrong_commit(self):
         record = self.intake()
         good = self.evidence(record)

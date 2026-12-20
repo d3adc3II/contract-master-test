@@ -105,6 +105,19 @@ class CodexMergeTests(WorkflowFixture):
                 self.assertEqual(len(writes(self.app, "approve")), 1)
                 self.assertEqual(len(writes(self.app, "merge")), 1)
 
+    def test_unreadable_pr_is_refused_with_nothing_saved(self):
+        for broken in ({"head": None}, {"user": None}):
+            with self.subTest(broken=broken):
+                self.setUp()
+                self.ready()
+                self.app.pulls[1].update(broken)
+                with self.assertRaisesRegex(ProviderError, "unreadable"):
+                    self.merge()
+                task = self.manager.task(self.task_id)
+                self.assertEqual((task["phase"], task["verification"]["verdict"]), ("awaiting_review", "pass"))
+                self.assertEqual(task.get("merge_steps") or {}, {})
+                self.assertEqual(self.app.writes[-1][0], "open")
+
     def test_rerun_after_merge_only_confirms(self):
         self.ready()
         def down(path): raise ProviderError("GitHub read failed")

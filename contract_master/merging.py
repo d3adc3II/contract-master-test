@@ -16,8 +16,8 @@ GitHub may refuse a merge for a few seconds after the check is posted (405
 waits for it to settle within one bounded deadline, instead of escalating.
 """
 import time
-from . import github, github_app
-from .contracts import ContractError
+from . import github_app
+from .contracts import ContractError, ProviderError
 
 POLL_SECONDS = 5
 WAIT_SECONDS = 60
@@ -58,6 +58,9 @@ def run(app, reads, hooks, *, number, head, identity, author, summary,
     pull = _read(app, hooks, number, head)
     if pull is None:
         return {"outcome": "merged"}
+    if not pull.author.login:
+        # Without the author the self-approval check below cannot be trusted.
+        raise ProviderError("GitHub PR reply is unreadable; preserve review state")
     if pull.author == (identity["login"], identity["type"]):
         raise ContractError("The merge App cannot approve a PR it opened")
     reviews = _reviews(app, hooks, number)
