@@ -46,3 +46,13 @@ Contracts, security and operations:
 - [Pilot and activation gates](docs/operations/pilot.md): before any `--live` command or
   activation change.
 - [Current HANDOFF](docs/operations/HANDOFF.md): before operations work.
+
+## Other Repos
+
+Read a repo's own AGENTS.md before working in it.
+
+- pve-orchenv (Proxmox VE bare-metal provisioning): `../pve-orchenv`. Clone from https://github.com/d3hl/pve-orchenv if missing.
+- subscription-tracker (self-hosted subscription dashboard and reminders): `../subscription-tracker`. Clone from https://github.com/d3hl/subscription-tracker if missing.
+- cf-mcp-gw (plans for a Cloudflare MCP gateway): `../cf-mcp-gw`. Clone from https://github.com/d3-corp/cf-mcp-gw if missing.
+- corp-integrated-dashboard (endpoint security dashboard): `../corp-integrated-dashboard`. Clone from https://github.com/d3-corp/corp-integrated-dashboard if missing.
+- dotfiles (shell setup and global AI instructions): `../dotfiles`. Clone from https://github.com/d3hl/dotfiles if missing.

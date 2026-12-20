@@ -271,11 +271,24 @@ class AgentInstructionTests(unittest.TestCase):
 
     def test_agents_md_is_a_short_index_for_every_agent(self):
         text = read("AGENTS.md")
-        self.assertLessEqual(len(text.splitlines()), 50)
+        self.assertLessEqual(len(text.splitlines()), 60)
         self.assertIn("python3 -m unittest discover -s tests -v", text)
         self.assertIn("1Password", text)
         self.assertNotIn("\n@", text)  # imports load on every turn, and other agents see plain text
         self.assertNotIn("Claude does not implement", text)  # workers receive AGENTS.md too
+
+    def test_agents_md_points_at_the_other_repos(self):
+        """docs/plans/home-repo-pointers.md (D3S-277)."""
+        text = read("AGENTS.md")
+        self.assertIn("\n## Other Repos\n", text)
+        pointers = text.partition("\n## Other Repos\n")[2]
+        self.assertIn("Read a repo's own AGENTS.md before working in it.", pointers)
+        for repo in ("d3hl/pve-orchenv", "d3hl/subscription-tracker", "d3-corp/cf-mcp-gw",
+                     "d3-corp/corp-integrated-dashboard", "d3hl/dotfiles"):
+            name = repo.split("/")[1]
+            with self.subTest(repo=repo):
+                self.assertRegex(pointers, rf"(?m)^- {name} \(.+\): `\.\./{name}`\. "
+                                           rf"Clone from https://github\.com/{repo} if missing\.$")
 
     def test_agents_md_links_resolve(self):
         links = re.findall(r"\]\(([^)#]+)", read("AGENTS.md"))
