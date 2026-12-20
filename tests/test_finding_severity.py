@@ -1,6 +1,5 @@
 import contextlib
 import io
-import json
 import unittest
 
 from contract_master import __main__ as cli

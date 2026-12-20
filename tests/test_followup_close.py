@@ -735,6 +735,19 @@ class ClosureCliTests(unittest.TestCase):
                                            "close PR if open"])
         manager.return_value.close_escalated_pr.assert_not_called()
 
+    def test_live_is_refused_before_a_client_exists_while_the_gates_are_closed(self):
+        task = {"id": "T", "phase": "done", "branch": "task/two", "output_commit": None,
+                "issue": {"repo_id": "example/repo", "identifier": "TEST-2"},
+                "followup_closure": {"closed": True}, "followup_of": {"task": "E"}}
+        with mock.patch.object(cli, "Manager") as manager, \
+                mock.patch.object(cli.github_app, "RepoApp") as client:
+            manager.return_value.task.return_value = task
+            with self.assertRaises(ContractError) as caught:
+                cli.run(self.parse("--live", command="close-escalated-pr"))
+        self.assertIn("Live GitHub writes are not enabled", str(caught.exception))
+        client.assert_not_called()
+        manager.return_value.close_escalated_pr.assert_not_called()
+
     def test_a_task_without_a_followup_link_is_refused(self):
         task = {"id": "T", "phase": "done", "branch": "task/two", "output_commit": None,
                 "issue": {"repo_id": "example/repo", "identifier": "TEST-2"},

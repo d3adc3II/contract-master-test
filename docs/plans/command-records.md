@@ -27,6 +27,9 @@ Manual manager change (`docs/policies/skills.md`, "Manual manager changes"). Tra
 - `open-pr`, `codex-merge` and `close-escalated-pr` have one handler each. `live_github_write`
   holds the dry run and the live gate they share; the gate's logic is unchanged.
 - Handlers look names up when called, so tests can still patch them in `__main__`.
+- A handler receives a `Call`: the arguments, the registry, and the manager, store or governance
+  engine, opened only when asked for. So `bundle`, `latest-handoff` and `validate-issue`, which never
+  used the database, no longer open it. `doctor` still does: an unreadable database is a blocker.
 
 ## Tests
 
