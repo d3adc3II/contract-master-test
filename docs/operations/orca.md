@@ -414,6 +414,11 @@ checks, approves and merges, and does not depend on a Codex subscription.
    `deferred` as before, until a supervised proof in
    `docs/operations/runner-verification.md` passes. The first proof (2026-12-12) failed.
 
+7. Remove each verification checkout once you have finished with it, with or without
+   a verdict, one command for each: `rm -rf /full/path/to/checkout`. Write the path
+   out in full, with no variables, loops or globs: Claude Code stops `rm -rf "$D/$x"`
+   with a permission prompt, which fails an unattended run (D3S-286).
+
 After a passing verdict, `codex-merge` and `review-merge --live` run one shared routine
 (`contract_master/merging.py`): post `codex-verification`, approve the exact head,
 then merge with that `sha`. GitHub can refuse a merge for a few seconds after the
