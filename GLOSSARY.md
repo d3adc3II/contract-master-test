@@ -73,15 +73,15 @@ The Linear issue whose task escalated.
 _Avoid_: original issue, failed issue
 
 **Follow-up issue**:
-In the D3S-204 plan, a new Linear issue the manager would draft for an escalated
-task, starting from that task's last output commit and scoped to its open
-corrections. Each escalated issue can have at most one follow-up with its own base
-and approval, preserving the original attempt count.
+A new Linear issue the manager drafts for an escalated task, starting from that
+task's last output commit and scoped to its open corrections. Each escalated issue
+can have at most one follow-up with its own base and approval, preserving the
+original attempt count.
 _Avoid_: retry, re-run, new revision
 
 **Carry-over criterion**:
-In the D3S-204 plan, the acceptance criterion the manager adds to every follow-up
-issue: the escalated issue's criteria that passed at attempt 2 still hold.
+The acceptance criterion the manager adds to every follow-up issue: the escalated
+issue's criteria that passed at attempt 2 still hold.
 _Avoid_: regression criterion, original criteria
 
 ## People in the loop

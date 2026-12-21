@@ -7,7 +7,7 @@ import sys
 import tempfile
 from pathlib import Path
 from typing import Callable, NamedTuple, Tuple
-from . import brief, context, evidence, github, github_app, governance, preflight, turns
+from . import brief, context, evidence, followup, github, github_app, governance, preflight, turns
 from .adapters import Intake, LinearTransport, Orca, latest_handoff, validate_issue
 from .contracts import ContractError, ROOT
 from .manager import Manager
@@ -238,9 +238,8 @@ def inspect_task_checkout(manager, args):
 
 def complete(manager, args):
     report = read(args.file)
-    task = manager.task(args.task)
     return manager.complete(args.task, args.token, report, trees=completion_trees(args, report),
-                            ancestry=completion_ancestry(manager, args, task))
+                            ancestry=followup.read_ancestry(manager.task, args.task, args.workspace))
 
 
 def completion_trees(args, report):
@@ -248,15 +247,6 @@ def completion_trees(args, report):
     if not args.workspace:
         return None
     return evidence.tree_match(args.workspace, report["accepted_commit"], report["merged_commit"])
-
-
-def completion_ancestry(manager, args, task):
-    """Ancestry read from Git in --workspace for a linked follow-up, else None."""
-    linkage = task.get("followup_of") if isinstance(task, dict) else None
-    if not args.workspace or not isinstance(linkage, dict):
-        return None
-    escalated = manager.task(linkage["task"])
-    return evidence.descends(args.workspace, escalated["output_commit"], task["output_commit"])
 
 
 def list_tasks(store, issue=None):
@@ -370,13 +360,9 @@ def codex_merge(manager, registry, args):
 
 
 def close_escalated_pr(manager, registry, args):
-    task = manager.task(args.task)
-    if not task.get("followup_of"):
-        raise ContractError("Task is not a linked follow-up")
-    # The App that opened the escalated PR acts on the escalated repository, not the follow-up's.
-    escalated = manager.task(task["followup_of"]["task"])
+    task, repo_id = followup.escalated_repo(manager.task, args.task)
     steps = ["read escalated PR", "comment with follow-up link once", "close PR if open"]
-    return live_github_write(registry, registry["repositories"][escalated["issue"]["repo_id"]], task, args, "pr",
+    return live_github_write(registry, registry["repositories"][repo_id], task, args, "pr",
                              steps, lambda app: manager.close_escalated_pr(args.task, args.token, app))
 
 
