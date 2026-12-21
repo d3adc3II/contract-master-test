@@ -460,7 +460,7 @@ class RenovateRunnerConfigTests(unittest.TestCase):
                 repo = entry["owner"] + "/" + name
                 self.assertIs(self.registry[repo]["dependency_review"]["enabled"], True, repo)
                 opened.add(repo)
-        self.assertEqual(opened, {"d3hl/subscription-tracker"})
+        self.assertEqual(opened, {"d3hl/subscription-tracker", "d3-corp/corp-integrated-dashboard"})
 
     def test_pull_request_settings_keep_everything_but_patch_and_minor_behind_approval(self):
         force = self.config["pull_request_force"]

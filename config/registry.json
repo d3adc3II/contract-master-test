@@ -351,6 +351,23 @@
       "dependency_versions": {
         "node": "24.22.2"
       },
+      "dependency_review": {
+        "enabled": true,
+        "authors": [
+          {
+            "login": "d3hl-renovate[bot]",
+            "type": "Bot"
+          }
+        ],
+        "allowed_paths": [
+          "package.json",
+          "package-lock.json"
+        ],
+        "checks": [
+          "typecheck",
+          "build"
+        ]
+      },
       "runner_config": "config/deepseek-runner.json",
       "linear_label": "repo:corp-integrated-dashboard"
     },
