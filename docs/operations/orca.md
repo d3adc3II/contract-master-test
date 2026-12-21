@@ -252,7 +252,8 @@ repository. For a dashboard-only repository its token cannot push code or open a
 so ticking a box on that dashboard does nothing. Without `--live` it is a dry run that writes
 nothing, and every token is read-only.
 
-Repositories listed in an installation's `pull_requests` (only `subscription-tracker`, D3S-191,
+Repositories listed in an installation's `pull_requests` (`subscription-tracker` and
+`corp-integrated-dashboard`, D3S-191,
 [design](../plans/renovate-runner.md#pull-requests-for-registered-repositories-d3s-191)) get pull
 requests only when the command adds `--pull-requests`; without it they stay dashboard-only. With
 the flag they run in a second container, `renovate-<owner>-pr`, with its own log
@@ -286,13 +287,13 @@ that whole organization (422) and the report says so.
 
 ### Merging Renovate's pull requests
 
-Repositories with an enabled `dependency_review` block (only `subscription-tracker` so far)
-merge Renovate's PRs through the `review-*` steps
+Repositories with an enabled `dependency_review` block (`subscription-tracker` and
+`corp-integrated-dashboard`) merge Renovate's PRs through the `review-*` steps
 ([workflow](../policies/workflow.md#dependency-prs), D3S-191). Only the runner's
 `pull_requests` repositories get such PRs, and only the weekly patch/minor group. The automation
 has run `--live --pull-requests` since 2026-12-19. The first PR (subscription-tracker #23) merged
-that day through the `review-*` steps, and its record is `done`. The two-week watch runs to
-2027-01-02; after it, the next repository is a new owner decision.
+that day through the `review-*` steps, and its record is `done`; subscription-tracker #25 merged
+on 2026-12-21. `corp-integrated-dashboard` was enabled at the owner's request on 2026-12-21.
 
 ## Durable authority
 

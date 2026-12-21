@@ -16,7 +16,8 @@
     {
       "owner": "d3-corp",
       "installation_id": 194090198,
-      "repositories": ["action1-dashboard", "cf-mcp-gw", "corp-integrated-dashboard"]
+      "repositories": ["action1-dashboard", "cf-mcp-gw", "corp-integrated-dashboard"],
+      "pull_requests": ["corp-integrated-dashboard"]
     }
   ],
   "force": {
