@@ -14,6 +14,20 @@ B = "b" * 40
 C = "c" * 40
 
 
+class FakeCheckout:
+    """In-memory checkout adapter for governance tests that do not exercise Git."""
+    def __init__(self, commit=B, registry=None, error=None):
+        self.commit, self.registry, self.error = commit, registry, error
+
+    def head(self, command):
+        if self.error:
+            raise self.error
+        return self.commit
+
+    def read_registry(self):
+        return self.registry
+
+
 class DirectSandbox:
     """Test double for sandbox.Sandbox: runs checks unisolated so CI hosts without bwrap can test the flow."""
     def __init__(self, fail=None, refused=()):
@@ -161,6 +175,7 @@ class FakeApp:
     def __init__(self, login=CODEX_LOGIN, app_id=7, opener=("coordinator", "User")):
         self.login, self.app_id, self.opener = login, app_id, opener
         self.pulls, self.review_list, self.runs, self.writes = {}, [], [], []
+        self.base_tip = B
         self.statuses = []  # commit statuses: {"context", "state", "sha"}
         self.required = []  # required status-check contexts on the base branch
         self.texts = []  # (kind, text) sent to GitHub, kept apart from writes
@@ -208,6 +223,7 @@ class FakeApp:
         if pull["head"]["sha"] != commit:
             raise AssertionError("merge without matching sha")
         pull.update(merged=True, state="closed", merged_by={"login": self.login, "type": "Bot"}, merge_commit_sha=C)
+        self.base_tip = C
 
     def get(self, path):
         """One GitHub read, through `gh` or the App token alike: answers request paths from this state."""
@@ -230,6 +246,9 @@ class FakeApp:
         if parts[0] == "issues":
             closer = self.pulls[int(parts[1])].get("closed_by")
             return {"closed_by": {"login": closer} if closer else None}
+        if parts[0] == "commits" and len(parts) == 2:
+            pull = self.pulls.get(1) or {}
+            return {"sha": (pull.get("base") or {}).get("sha") or self.base_tip}
         if parts[0] == "commits" and parts[2:] == ["check-runs"]:
             name = query.split("check_name=", 1)[1].split("&", 1)[0] if "check_name=" in query else None
             return {"check_runs": [r for r in self.runs if r["head_sha"] == parts[1]

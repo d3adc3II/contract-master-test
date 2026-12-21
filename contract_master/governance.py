@@ -5,6 +5,7 @@ import json
 import subprocess
 import time
 from contextlib import contextmanager
+from pathlib import Path
 
 from . import evidence as evidence_checks, github, github_app, merging
 from .contracts import ContractError, ProviderError, digest, safe_path, validate, within
@@ -55,6 +56,33 @@ def merge_attempted(record):
 
 def git_run(root, *args):
     return subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True, check=False)
+
+
+class Checkout:
+    """The Home Repo checkout behind the governance seam: proves clean tracked files and own registry."""
+
+    def __init__(self, root, registry_path=None, git_runner=git_run):
+        self.root = Path(root)
+        self.registry_path = Path(registry_path) if registry_path is not None else self.root / REGISTRY_PATH
+        self.git_runner = git_runner
+
+    def git(self, *args):
+        return self.git_runner(self.root, *args)
+
+    def head(self, command):
+        """HEAD of this clean checkout when its own config/registry.json is in use."""
+        if self.registry_path.resolve() != (self.root / REGISTRY_PATH).resolve():
+            raise ContractError(command + " requires the checkout's " + REGISTRY_PATH)
+        status = self.git("status", "--porcelain", "--untracked-files=no")
+        if status.returncode or status.stdout.strip():
+            raise ContractError(command + " requires a clean checkout")
+        head = self.git("rev-parse", "HEAD")
+        if head.returncode:
+            raise ContractError(command + " cannot read checkout HEAD")
+        return head.stdout.strip()
+
+    def read_registry(self):
+        return json.loads(self.registry_path.read_text())
 
 
 def policy(registry, repo_id):
@@ -253,10 +281,27 @@ class _GovernanceMergeHooks:
 class Governance:
     """Dedicated pr_reviews records; the store refuses every write without the live turn `lease`."""
 
-    def __init__(self, store, registry, clock=time.time, lease=None):
+    def __init__(self, store, registry, clock=time.time, lease=None, checkout=None):
         # Its own store: a check set on the caller's would also fence that caller's lease clean-up.
-        self.store, self.registry, self.clock = Store(store.path), registry, clock
+        self.store, self.registry, self.clock, self.checkout = Store(store.path), registry, clock, checkout
         self.store.authorize = lambda db: TurnLease(self.store, clock).require(db, lease)
+
+    def _require_checkout(self, command):
+        if self.checkout is None:
+            raise ContractError(command + " requires a checkout")
+        return self.checkout.head(command)
+
+    def _trusted_checkout(self, get, checkout_head):
+        """Prove that `checkout_head` matches every governance repository's remote base-branch tip."""
+        governed = [(repo_id, repo) for repo_id, repo in self.registry["repositories"].items()
+                    if enabled_for(repo, "governance_review")]
+        if not governed:
+            raise ContractError("No governance repository proves the trusted checkout is current")
+        for repo_id, repo in governed:
+            if github.RepoReads(repo["url"], get).base_tip(github_app.base_branch(repo)) != checkout_head:
+                raise ContractError("Trusted checkout is not the base branch tip of " + repo_id
+                                    + "; run review-refresh first")
+        return checkout_head
 
     def _load(self, db, key):
         row = db.execute("SELECT data FROM pr_reviews WHERE key=?", (key,)).fetchone()
@@ -540,37 +585,59 @@ class Governance:
             self._save(db, record)
             return record
 
-    def merge(self, key, app, get, read_base_tip, clock=time.monotonic, sleep=time.sleep):
+    def _recover_or_refuse(self, key, record, repo, get, refusal):
+        """Read back a merge GitHub already made; if none happened, raise the original refusal."""
+        try:
+            return self._reconcile(key, record["head_sha"], get, repo.get("url"), record["url"],
+                                   repo.get("merge_identity"))
+        except ContractError as exc:
+            raise ContractError(str(refusal) + "; no merge to recover: " + str(exc)) from None
+
+    def merge(self, key, app, get, clock=time.monotonic, sleep=time.sleep):
         """Check, approve and merge the exact verified head as the registered Codex App.
 
         Returns the merged record, or {"waiting": True, "reason": ...} when checks had not
         settled; the next coordinator turn reruns it.
         """
-        with self.store.transaction() as db:
+        with self.store.transaction(write=False) as db:
             record = self._load(db, key)
-            if not record:
-                raise ContractError("Unknown governance record")
-            if record["phase"] != "awaiting_merge":
-                raise ContractError("Governance record is not awaiting merge")
-            # The approval holds only under the policy it was given under. A changed block withdraws it;
-            # the next scan rebuilds the record (eligibility, checks, criteria) under the current block.
-            changed = digest(policy(self.registry, record["repo"])) != record.get("policy_digest")
-            attempted = merge_attempted(record)
-            if changed and not attempted:
-                record.update(phase="ineligible", verification=None, merge_steps={},
-                              reason="Review policy changed since verification; scan again")
-                self._save(db, record)
-            repo = self.registry["repositories"].get(record["repo"]) or {}
-        if changed:
-            refusal = "Review policy changed since verification"
-            if not attempted:
-                raise ContractError(refusal + "; scan and verify again")
+        if not record:
+            raise ContractError("Unknown governance record")
+        if record["phase"] != "awaiting_merge":
+            raise ContractError("Governance record is not awaiting merge")
+        repo = self.registry["repositories"].get(record["repo"]) or {}
+        attempted = merge_attempted(record)
+        try:
+            block = policy(self.registry, record["repo"])
+        except ContractError as refusal:
+            # Without review authority only a read-back is left: a merge GitHub already made keeps its receipt.
+            return self._recover_or_refuse(key, record, repo, get, refusal)
+        changed = digest(block) != record.get("policy_digest")
+        if changed and attempted:
             # A merge request may have reached GitHub: only read it back, never write again.
-            try:
-                return self._reconcile(key, record["head_sha"], get, repo.get("url"), record["url"],
-                                       repo.get("merge_identity"))
-            except ContractError as exc:
-                raise ContractError(refusal + "; no merge to recover: " + str(exc)) from None
+            return self._recover_or_refuse(key, record, repo, get, "Review policy changed since verification")
+        blockers = github_app.problems(repo)
+        if not self.registry.get("automation_enabled") or not repo.get("merge_gate_audited") or blockers:
+            raise ContractError("Live governance merge is not enabled: "
+                                + "; ".join(blockers or ["activation gates"]))
+        checkout_head = self._require_checkout("review-merge")
+        # A stale checkout could still hold a policy that the owner has since narrowed.
+        try:
+            self._trusted_checkout(get, checkout_head)
+        except ContractError as refusal:
+            if not attempted:
+                raise
+            # A finished governance merge moves base_tip ahead of HEAD before review-refresh can run.
+            return self._recover_or_refuse(key, record, repo, get, refusal)
+        if changed:
+            # Only a trusted checkout may withdraw an unmerged approval under a changed policy block.
+            with self.store.transaction() as db:
+                current = self._load(db, key)
+                if current and current["phase"] == "awaiting_merge" and not merge_attempted(current):
+                    current.update(phase="ineligible", verification=None, merge_steps={},
+                                   reason="Review policy changed since verification; scan again")
+                    self._save(db, current)
+            raise ContractError("Review policy changed since verification; scan and verify again")
         with self.store.transaction() as db:
             record = self._load(db, key)
             verification, head = record.get("verification"), record["head_sha"]
@@ -580,11 +647,17 @@ class Governance:
             identity = repo.get("merge_identity")
             number, url = record["number"], record["url"]
             repo_url, base_sha = repo.get("url"), record["base_sha"]
+        app = app(repo) if callable(app) else app
+        reads = github.RepoReads(repo_url, get)
+
+        def read_base_tip():
+            return reads.base_tip(github_app.base_branch(repo))
+
         author = verification["author"]
         summary = author.capitalize() + " verified " + head + " for " + key + ". " + verification["diff_evidence"]
         hooks = _GovernanceMergeHooks(self, key, head, app, number, github_app.base_branch(repo),
                                       read_base_tip, base_sha)
-        result = merging.run(app, github.RepoReads(repo_url, get), hooks, number=number, head=head,
+        result = merging.run(app, reads, hooks, number=number, head=head,
                              identity=identity, author=author, summary=summary, clock=clock, sleep=sleep)
         if result["outcome"] == "waiting":
             return {"waiting": True, "reason": result["reason"]}
@@ -647,23 +720,26 @@ class Governance:
             rows = db.execute("SELECT data FROM pr_reviews ORDER BY key").fetchall()
         return [json.loads(row[0]) for row in rows]
 
-    def refresh(self, root, base, git_runner=git_run):
+    def refresh(self):
         """Fast-forward the checkout only to a recorded governance merge commit."""
         self._check_lease()
-        status = git_runner(root, "status", "--porcelain", "--untracked-files=no")
-        if status.returncode or status.stdout.strip():
-            raise ContractError("review-refresh requires a clean checkout")
-        branch = git_runner(root, "rev-parse", "--abbrev-ref", "HEAD")
-        if branch.returncode or branch.stdout.strip() != base:
-            raise ContractError("review-refresh requires the " + base + " branch")
-        fetch = git_runner(root, "fetch", "origin", base)
+        head_sha = self._require_checkout("review-refresh")
+        enabled = [(repo_id, repo) for repo_id, repo in self.registry["repositories"].items()
+                   if enabled_for(repo, "governance_review")]
+        if not enabled:
+            return {"refreshed": False}
+        branch = self.checkout.git("rev-parse", "--abbrev-ref", "HEAD")
+        base = branch.stdout.strip() if branch.returncode == 0 else ""
+        bases = {github_app.base_branch(repo) for _, repo in enabled}
+        if base not in bases:
+            raise ContractError("Checkout is not on a governance base branch")
+        fetch = self.checkout.git("fetch", "origin", base)
         if fetch.returncode:
             raise ContractError("review-refresh could not fetch origin")
-        remote = git_runner(root, "rev-parse", "origin/" + base)
-        head = git_runner(root, "rev-parse", "HEAD")
-        if remote.returncode or head.returncode:
+        remote = self.checkout.git("rev-parse", "origin/" + base)
+        if remote.returncode:
             raise ContractError("review-refresh could not read commits")
-        remote_sha, head_sha = remote.stdout.strip(), head.stdout.strip()
+        remote_sha = remote.stdout.strip()
         if remote_sha == head_sha:
             return {"refreshed": False}
         with self.store.transaction() as db:
@@ -677,15 +753,90 @@ class Governance:
         if not recorded:
             raise ContractError("Base branch moved outside the governance path;"
                                 " a person must update the checkout")
-        ancestry = git_runner(root, "merge-base", "--is-ancestor", head_sha, remote_sha)
+        ancestry = self.checkout.git("merge-base", "--is-ancestor", head_sha, remote_sha)
         if ancestry.returncode:
             raise ContractError("Base branch moved outside the governance path;"
                                 " a person must update the checkout")
         self._check_lease()
-        merged = git_runner(root, "merge", "--ff-only", remote_sha)
+        merged = self.checkout.git("merge", "--ff-only", remote_sha)
         if merged.returncode:
             raise ContractError("review-refresh could not fast-forward the checkout")
+        self.registry = self.checkout.read_registry()
         return {"refreshed": True, "commit": remote_sha}
+
+    def scan(self, get):
+        """Scan every repository with an enabled review block.
+
+        Governance repositories come first: their tip must be this checkout, which is what makes its
+        registry trusted. A product repository has its own tip, so it relies on that proof."""
+        head = self._require_checkout("review-scan")
+        results = []
+        repos = self.registry["repositories"].items()
+        governed = [(repo_id, repo) for repo_id, repo in repos if enabled_for(repo, "governance_review")]
+        products = [(repo_id, repo) for repo_id, repo in repos if enabled_for(repo, "dependency_review")]
+        for repo_id, repo in governed:
+            policy(self.registry, repo_id)
+            reads = github.RepoReads(repo["url"], get)
+            tip = reads.base_tip(github_app.base_branch(repo))
+            if tip != head:
+                raise ContractError("Checkout HEAD is not the base branch tip for " + repo_id)
+            results += _scan_repository(self, reads, repo_id, repo, tip)
+        if products and not governed:
+            raise ContractError("Dependency review needs a governance repository that proves the registry is trusted")
+        for record in self.list() if governed else []:  # only a registry proven current may withdraw
+            repo = self.registry["repositories"].get(record["repo"]) or {}
+            if (record["phase"] in ("verifying", "changes_requested", "awaiting_merge")
+                    and not any(enabled_for(repo, kind) for kind in KINDS) and not merge_attempted(record)):
+                # A disabled block is no longer scanned; without this its approvals would stay open forever.
+                self.withdraw(record["key"], record["head_sha"], "Review block disabled; approval withdrawn")
+                results.append(self.get(record["key"]))
+        for repo_id, repo in products:
+            policy(self.registry, repo_id)
+            try:
+                reads = github.RepoReads(repo["url"], get)
+                tip = reads.base_tip(github_app.base_branch(repo))
+                results += _scan_repository(self, reads, repo_id, repo, tip)
+            except SCAN_ERRORS as exc:
+                results.append({"repo": repo_id, "number": None, "retry": True, "error": str(exc)})
+        return {"records": results}
+
+    def gaps(self, get):
+        """Record how far the checkout is behind each governance repo without touching records."""
+        head = self._require_checkout("review-gap")
+        statuses = []
+        enabled = [(repo_id, repo) for repo_id, repo in self.registry["repositories"].items()
+                   if enabled_for(repo, "governance_review")]
+        with self.store.transaction() as db:
+            if enabled:
+                marks = ",".join("?" for _ in enabled)
+                db.execute("DELETE FROM scan_state WHERE repo NOT IN (" + marks + ")",
+                           [repo_id for repo_id, _ in enabled])
+            else:
+                db.execute("DELETE FROM scan_state")
+        for repo_id, repo in enabled:
+            with self.store.transaction() as db:
+                db.execute("INSERT OR REPLACE INTO scan_state(repo, data) VALUES(?,?)",
+                           (repo_id, json.dumps({"repo": repo_id, "head": head,
+                                                 "checked_at": self.clock(),
+                                                 "current": False,
+                                                 "error": "scan did not complete"})))
+            try:
+                policy(self.registry, repo_id)
+                reads = github.RepoReads(repo["url"], get)
+                tip = reads.base_tip(github_app.base_branch(repo))
+                if tip == head:
+                    status = {"repo": repo_id, "head": head, "tip": tip,
+                              "checked_at": self.clock(), "current": True}
+                else:
+                    status = _gap_status(self, reads, repo_id, head, tip)
+            except Exception as exc:
+                status = {"repo": repo_id, "head": head, "checked_at": self.clock(),
+                          "current": False, "error": str(exc)}
+            statuses.append(status)
+            with self.store.transaction() as db:
+                db.execute("INSERT OR REPLACE INTO scan_state(repo, data) VALUES(?,?)",
+                           (repo_id, json.dumps(status)))
+        return {"gaps": statuses}
 
 
 def _registry_at(reads, ref):
@@ -739,42 +890,6 @@ def _scan_repository(engine, reads, repo_id, repo, tip):
                 and not record.get("closed_at") and record["number"] not in numbers):
             add(record["number"])
     return results
-
-
-def scan(engine, get, registry, root_ok):
-    """Scan every repository with an enabled review block.
-
-    Governance repositories come first: their tip must be this checkout, which is what makes its registry
-    trusted. A product repository has its own tip, so it relies on that proof."""
-    results = []
-    repos = registry["repositories"].items()
-    governed = [(repo_id, repo) for repo_id, repo in repos if enabled_for(repo, "governance_review")]
-    products = [(repo_id, repo) for repo_id, repo in repos if enabled_for(repo, "dependency_review")]
-    for repo_id, repo in governed:
-        policy(registry, repo_id)
-        reads = github.RepoReads(repo["url"], get)
-        tip = reads.base_tip(github_app.base_branch(repo))
-        if not root_ok(tip):
-            raise ContractError("Checkout HEAD is not the base branch tip for " + repo_id)
-        results += _scan_repository(engine, reads, repo_id, repo, tip)
-    if products and not governed:
-        raise ContractError("Dependency review needs a governance repository that proves the registry is trusted")
-    for record in engine.list() if governed else []:  # only a registry proven current may withdraw
-        repo = registry["repositories"].get(record["repo"]) or {}
-        if (record["phase"] in ("verifying", "changes_requested", "awaiting_merge")
-                and not any(enabled_for(repo, kind) for kind in KINDS) and not merge_attempted(record)):
-            # A disabled block is no longer scanned; without this its approvals would stay open forever.
-            engine.withdraw(record["key"], record["head_sha"], "Review block disabled; approval withdrawn")
-            results.append(engine.get(record["key"]))
-    for repo_id, repo in products:
-        policy(registry, repo_id)
-        try:
-            reads = github.RepoReads(repo["url"], get)
-            tip = reads.base_tip(github_app.base_branch(repo))
-            results += _scan_repository(engine, reads, repo_id, repo, tip)
-        except SCAN_ERRORS as exc:
-            results.append({"repo": repo_id, "number": None, "retry": True, "error": str(exc)})
-    return {"records": results}
 
 
 def _merged_commits(store, repo_id):
@@ -840,41 +955,3 @@ def _gap_status(engine, reads, repo_id, head, tip):
                              any(isinstance(item, dict) and item.get("filename") == REGISTRY_PATH
                                  for item in files)),
     }
-
-
-def gaps(engine, get, registry, head):
-    """Record how far the checkout is behind each governance repo without touching records."""
-    statuses = []
-    enabled = [(repo_id, repo) for repo_id, repo in registry["repositories"].items()
-               if (repo.get("governance_review") or {}).get("enabled") is True]
-    with engine.store.transaction() as db:
-        if enabled:
-            marks = ",".join("?" for _ in enabled)
-            db.execute("DELETE FROM scan_state WHERE repo NOT IN (" + marks + ")",
-                       [repo_id for repo_id, _ in enabled])
-        else:
-            db.execute("DELETE FROM scan_state")
-    for repo_id, repo in enabled:
-        with engine.store.transaction() as db:
-            db.execute("INSERT OR REPLACE INTO scan_state(repo, data) VALUES(?,?)",
-                       (repo_id, json.dumps({"repo": repo_id, "head": head,
-                                             "checked_at": engine.clock(),
-                                             "current": False,
-                                             "error": "scan did not complete"})))
-        try:
-            policy(registry, repo_id)
-            reads = github.RepoReads(repo["url"], get)
-            tip = reads.base_tip(github_app.base_branch(repo))
-            if tip == head:
-                status = {"repo": repo_id, "head": head, "tip": tip,
-                          "checked_at": engine.clock(), "current": True}
-            else:
-                status = _gap_status(engine, reads, repo_id, head, tip)
-        except Exception as exc:
-            status = {"repo": repo_id, "head": head, "checked_at": engine.clock(),
-                      "current": False, "error": str(exc)}
-        statuses.append(status)
-        with engine.store.transaction() as db:
-            db.execute("INSERT OR REPLACE INTO scan_state(repo, data) VALUES(?,?)",
-                       (repo_id, json.dumps(status)))
-    return {"gaps": statuses}

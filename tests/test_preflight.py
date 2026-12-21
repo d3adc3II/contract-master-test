@@ -274,6 +274,33 @@ class PreflightCliTests(unittest.TestCase):
                 cli.main()
         self.assertTrue(lease.check()["free"])
 
+    def _fake_governance(self, registry_path=None, updated_registry=None, seen=None):
+        class FakeGovernance:
+            def __init__(self, store, current, lease=None, checkout=None):
+                self.registry, self.lease, self.checkout = current, lease, checkout
+
+            def refresh(self):
+                if registry_path is not None and updated_registry is not None:
+                    registry_path.write_text(json.dumps(updated_registry))
+                    self.registry = self.checkout.read_registry()
+                    return {"refreshed": True}
+                return {"refreshed": False}
+
+            def gaps(self, get):
+                if seen is not None:
+                    seen["gap"] = (self.lease, self.registry.get("marker"))
+                return {"gaps": []}
+
+            def scan(self, get):
+                if seen is not None:
+                    seen["scan"] = (self.lease, self.registry.get("marker"))
+                return {"records": []}
+
+            def list(self):
+                return []
+
+        return FakeGovernance
+
     def test_wiring_rereads_the_registry_after_refresh(self):
         """PR #161 review: refresh may fast-forward to a merge that changed the registry's checks."""
         from unittest import mock
@@ -283,23 +310,7 @@ class PreflightCliTests(unittest.TestCase):
         registry = json.loads((ROOT / "config/registry.json").read_text())
         registry_path.write_text(json.dumps(registry))
         seen = {}
-
-        def refresh(store, current, args):
-            registry_path.write_text(json.dumps({**registry, "marker": "after refresh"}))
-            return {"refreshed": True}
-
-        def capture(name, value):
-            def step(store, current, args):
-                seen[name] = current.get("marker")
-                return value
-            return step
-
-        class Governance:
-            def __init__(self, store, current):
-                seen["reviews"] = current.get("marker")
-
-            def list(self):
-                return []
+        fake = self._fake_governance(registry_path, {**registry, "marker": "after refresh"}, seen)
 
         class Intake:
             def __init__(self, manager, orca, workspace):
@@ -311,12 +322,12 @@ class PreflightCliTests(unittest.TestCase):
         args = cli.parser().parse_args(["--registry", str(registry_path), "--database", self.database, "preflight"])
         with mock.patch.object(cli, "Orca"), mock.patch.object(cli, "Intake", Intake), \
                 mock.patch.object(cli.brief, "turn_brief", return_value=idle_brief()), \
-                mock.patch.object(cli, "review_refresh", refresh), \
-                mock.patch.object(cli, "review_gap", capture("gap", {"gaps": []})), \
-                mock.patch.object(cli, "review_scan", capture("scan", {"records": []})), \
-                mock.patch.object(cli.governance, "Governance", Governance):
+                mock.patch.object(cli.governance, "Governance", fake):
             cli.run(args)
-        self.assertEqual(seen, {"gap": "after refresh", "scan": "after refresh", "reviews": "after refresh"})
+        self.assertEqual(seen["gap"][1], "after refresh")
+        self.assertEqual(seen["scan"][1], "after refresh")
+        self.assertTrue(seen["gap"][0])
+        self.assertEqual(seen["gap"][0], seen["scan"][0])
 
     def test_wiring_reaches_no_write_path(self):
         from unittest import mock
@@ -335,9 +346,7 @@ class PreflightCliTests(unittest.TestCase):
         args = cli.parser().parse_args(["--database", self.database, "preflight", "--hold"])
         with mock.patch.object(cli, "Orca"), mock.patch.object(cli, "Intake", Intake), \
                 mock.patch.object(cli.brief, "turn_brief", return_value=idle_brief()), \
-                mock.patch.object(cli, "review_refresh", return_value={"refreshed": False}), \
-                mock.patch.object(cli, "review_gap", return_value={"gaps": []}), \
-                mock.patch.object(cli, "review_scan", return_value={"records": []}), \
+                mock.patch.object(cli.governance, "Governance", self._fake_governance()), \
                 mock.patch.object(cli.Outbox, "flush_all", refuse), mock.patch.object(cli.Outbox, "flush_one", refuse), \
                 mock.patch.object(cli, "live_github_write", refuse), mock.patch.object(cli, "open_pr", refuse), \
                 mock.patch.object(cli, "codex_merge", refuse), mock.patch.object(cli, "close_escalated_pr", refuse), \
