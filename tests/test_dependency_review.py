@@ -6,9 +6,8 @@ import unittest
 from unittest import mock
 
 from contract_master import governance, readiness
-from contract_master.__main__ import review_merge, trusted_checkout
 from contract_master.contracts import ROOT, ContractError, ProviderError
-from support import A, B, C
+from support import A, B, C, FakeCheckout
 from test_governance import MB, GovernanceFixture, pull
 
 BOT = ("d3hl-renovate[bot]", "Bot")
@@ -47,7 +46,8 @@ class DependencyFixture(GovernanceFixture):
         return super().intake(**{"repo_id": PRODUCT, "files": list(FILES), "commits": [commit()], **overrides})
 
     def merge(self, app, base=B):
-        return self.gov.merge(KEY, app, app.get, lambda: base)
+        app.base_tip = base
+        return self.gov.merge(KEY, app, app.get)
 
 
 class EligibilityTests(DependencyFixture):
@@ -232,37 +232,35 @@ class LifecycleTests(DependencyFixture):
             self.gov.recover(KEY, self.app().get)
         self.assertEqual(self.gov.get(KEY)["phase"], "awaiting_merge")
 
-    def test_live_merge_needs_a_registry_checkout_at_the_governance_tip(self):
+    def test_live_merge_needs_a_trusted_checkout_at_the_governance_tip(self):
         self.verified()
-        arguments = argparse.Namespace(command="review-merge", key=KEY, lease=self.lease, live=True, registry="r")
+        app = self.app()
 
         def tips(tip):
-            return lambda path: {"sha": tip}
+            return lambda path: {"sha": tip} if "/commits/" in path else app.get(path)
 
-        with mock.patch("contract_master.__main__.checkout_head", return_value=B):
-            with self.assertRaisesRegex(ContractError, "review-refresh"):
-                trusted_checkout(self.registry, arguments, tips(C))
-            self.assertEqual(trusted_checkout(self.registry, arguments, tips(B)), B)
-            del self.registry["repositories"]["example/repo"]["governance_review"]
-            with self.assertRaisesRegex(ContractError, "proves"):
-                trusted_checkout(self.registry, arguments, tips(B))
-        with mock.patch("contract_master.__main__.trusted_checkout", side_effect=ContractError("stale checkout")), \
-                mock.patch.object(governance.Governance, "merge") as merge, \
-                mock.patch("contract_master.__main__.github_app.RepoApp"):
-            with self.assertRaisesRegex(ContractError, "stale checkout"):
-                review_merge(self.store, self.registry, arguments)
-        merge.assert_not_called()
+        opened = []
+        with self.assertRaisesRegex(ContractError, "review-refresh"):
+            self.gov.merge(KEY, lambda repo: opened.append(repo) or app, tips(C))
+        self.assertEqual(opened, [])
+        self.assertEqual(app.writes, [])
+        del self.registry["repositories"]["example/repo"]["governance_review"]
+        with self.assertRaisesRegex(ContractError, "proves"):
+            self.gov.merge(KEY, lambda repo: opened.append(repo) or app, tips(B))
+        self.assertEqual(opened, [])
+        self.assertEqual(app.writes, [])
 
     def test_live_merge_with_the_block_off_only_recovers(self):
         self.verified()
+        app = self.merged_on_github()
         self.block["enabled"] = False
-        arguments = argparse.Namespace(command="review-merge", key=KEY, lease=self.lease, live=True)
-        with mock.patch.object(governance.Governance, "recover", return_value={"phase": "merged"}) as recover, \
-                mock.patch.object(governance.Governance, "merge") as merge, \
-                mock.patch("contract_master.__main__.github.gh_get"):
-            self.assertEqual(review_merge(self.store, self.registry, arguments), {"phase": "merged"})
-        recover.assert_called_once()
-        merge.assert_not_called()
+        self.registry["automation_enabled"] = False
+        opened = []
+        gov = governance.Governance(self.store, self.registry, self.clock, lease=self.lease)
+        record = gov.merge(KEY, lambda repo: opened.append(repo), app.get)
+        self.assertEqual((record["phase"], record["merge_receipt"]["accepted_commit"]), ("merged", A))
+        self.assertEqual(opened, [])
+        self.assertEqual(app.writes, [("merge", 1, A)], "recovery only reads")
 
 
 class ScanAPI:
@@ -295,8 +293,8 @@ class ScanTests(DependencyFixture):
         self.api = ScanAPI(self)
 
     def scan(self, checkout=B):
-        return governance.scan(self.gov, self.api, self.registry,
-                               lambda tip: tip == checkout)["records"]
+        self.gov.checkout = FakeCheckout(checkout)
+        return self.gov.scan(self.api)["records"]
 
     def test_product_repository_is_bound_to_its_own_tip(self):
         self.scan()

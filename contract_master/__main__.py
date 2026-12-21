@@ -32,7 +32,8 @@ class Call:
         return Manager(self.args.database, self.registry, lease=self.lease)
 
     def governance(self):
-        return governance.Governance(self.store(), self.registry, lease=self.lease)
+        return governance.Governance(self.store(), self.registry, lease=self.lease,
+                                     checkout=governance.Checkout(ROOT, self.args.registry))
 
     def turns(self):
         return turns.TurnLease(self.store())
@@ -150,10 +151,9 @@ COMMAND_RECORDS = {record.name: record for record in (
             handler=lambda call: brief.turn_brief(call.store(), call.registry, Orca())),
     Command("preflight", (), lease=False, handler=lambda call: run_preflight(call),
             options=(("--hold", {"action": "store_true"}),)),
-    Command("review-refresh", (), lease=True,
-            handler=lambda call: review_refresh(call.store(), call.registry, call.args)),
-    Command("review-scan", (), lease=True, handler=lambda call: review_scan(call.store(), call.registry, call.args)),
-    Command("review-gap", (), lease=True, handler=lambda call: review_gap(call.store(), call.registry, call.args)),
+    Command("review-refresh", (), lease=True, handler=lambda call: call.governance().refresh()),
+    Command("review-scan", (), lease=True, handler=lambda call: call.governance().scan(github.gh_get)),
+    Command("review-gap", (), lease=True, handler=lambda call: call.governance().gaps(github.gh_get)),
     Command("review-list", (), lease=False, handler=lambda call: review_list(call.governance(), call.args),
             options=(SUMMARY,)),
     Command("review-show", ("key",), lease=False, handler=lambda call: review_show(call.governance(), call.args)),
@@ -162,7 +162,7 @@ COMMAND_RECORDS = {record.name: record for record in (
     Command("review-verify", ("key", "file"), lease=True,
             handler=lambda call: call.governance().verify(call.args.key, read(call.args.file))),
     Command("review-merge", ("key",), lease=True, live=True,
-            handler=lambda call: review_merge(call.store(), call.registry, call.args)),
+            handler=lambda call: review_merge(call.governance(), call.args)),
     Command("review-confirm", ("key", "file"), lease=True,
             handler=lambda call: review_confirm(call.governance(), call.args), options=(WORKSPACE,)),
 )}
@@ -312,8 +312,13 @@ def summarize_reviews(records):
 
 def preflight_steps(store, registry, args):
     """The turn's opening steps for `preflight`, each run with the lease preflight holds."""
-    def leased(lease):
-        return argparse.Namespace(**{**vars(args), "lease": lease})
+    checkout = governance.Checkout(ROOT, args.registry)
+    engines = {}
+
+    def review(lease):
+        if lease not in engines:
+            engines[lease] = governance.Governance(store, registry, lease=lease, checkout=checkout)
+        return engines[lease]
 
     def outbox():
         with store.transaction(write=False) as db:
@@ -326,11 +331,10 @@ def preflight_steps(store, registry, args):
     return argparse.Namespace(
         brief=lambda: brief.turn_brief(store, registry, Orca()),
         reconcile=reconcile,
-        refresh=lambda lease: review_refresh(store, registry, leased(lease)),
-        # Refresh may fast-forward to a merge that changed the registry: read it again after.
-        gap=lambda lease: review_gap(store, read(args.registry), leased(lease)),
-        scan=lambda lease: review_scan(store, read(args.registry), leased(lease)),
-        reviews=lambda: summarize_reviews(governance.Governance(store, read(args.registry)).list()),
+        refresh=lambda lease: review(lease).refresh(),
+        gap=lambda lease: review(lease).gaps(github.gh_get),
+        scan=lambda lease: review(lease).scan(github.gh_get),
+        reviews=lambda: summarize_reviews(governance.Governance(store, registry).list()),
         outbox=outbox)
 
 
@@ -376,79 +380,6 @@ def close_escalated_pr(manager, registry, args):
                              steps, lambda app: manager.close_escalated_pr(args.task, args.token, app))
 
 
-def clean_checkout(root):
-    """Tracked files only: the manager checkout legitimately holds untracked worktrees."""
-    status = subprocess.run(["git", "-C", str(root), "status", "--porcelain", "--untracked-files=no"],
-                            capture_output=True, text=True, check=False)
-    return status.returncode == 0 and not status.stdout.strip()
-
-
-def review_refresh(store, registry, args):
-    enabled = [(repo_id, repo) for repo_id, repo in registry["repositories"].items()
-               if (repo.get("governance_review") or {}).get("enabled") is True]
-    if not enabled:
-        return {"refreshed": False}
-    branch = governance.git_run(ROOT, "rev-parse", "--abbrev-ref", "HEAD")
-    current = branch.stdout.strip() if branch.returncode == 0 else ""
-    bases = {github_app.base_branch(repo) for _, repo in enabled}
-    if current not in bases:
-        raise ContractError("Checkout is not on a governance base branch")
-    return governance.Governance(store, registry, lease=args.lease).refresh(ROOT, current, governance.git_run)
-
-
-def checkout_head(args, command):
-    """HEAD of the clean checkout whose own config/registry.json is in use."""
-    if Path(args.registry).resolve() != (ROOT / "config/registry.json").resolve():
-        raise ContractError(command + " requires the checkout's config/registry.json")
-    if not clean_checkout(ROOT):
-        raise ContractError(command + " requires a clean checkout")
-    head = subprocess.run(["git", "-C", str(ROOT), "rev-parse", "HEAD"],
-                          capture_output=True, text=True, check=False)
-    if head.returncode:
-        raise ContractError(command + " cannot read checkout HEAD")
-    return head.stdout.strip()
-
-
-def trusted_checkout(registry, args, get):
-    """Prove, as review-scan does, that the registry in use is the governance base tip's."""
-    head = checkout_head(args, args.command)
-    governed = [(repo_id, repo) for repo_id, repo in registry["repositories"].items()
-                if governance.enabled_for(repo, "governance_review")]
-    if not governed:
-        raise ContractError("No governance repository proves the registry checkout is current")
-    for repo_id, repo in governed:
-        if github.RepoReads(repo["url"], get).base_tip(github_app.base_branch(repo)) != head:
-            raise ContractError("Registry checkout is not the base branch tip of " + repo_id
-                                + "; run review-refresh first")
-    return head
-
-
-def review_scan(store, registry, args, get=None):
-    """Discover open PRs from a clean checkout whose HEAD is the trusted base tip."""
-    checkout = checkout_head(args, "review-scan")
-
-    def root_ok(tip):
-        return tip == checkout
-
-    engine = governance.Governance(store, registry, lease=args.lease)
-    return governance.scan(engine, get or github.gh_get, registry, root_ok)
-
-
-def review_gap(store, registry, args):
-    """Record how far the checkout is behind each governance repo, without changing records."""
-    if Path(args.registry).resolve() != (ROOT / "config/registry.json").resolve():
-        raise ContractError("review-gap requires the checkout's config/registry.json")
-    if not clean_checkout(ROOT):
-        raise ContractError("review-gap requires a clean checkout")
-    head = subprocess.run(["git", "-C", str(ROOT), "rev-parse", "HEAD"],
-                          capture_output=True, text=True, check=False)
-    if head.returncode:
-        raise ContractError("review-gap cannot read checkout HEAD")
-    engine = governance.Governance(store, registry, lease=args.lease)
-    return governance.gaps(engine, github.gh_get, registry,
-                           head.stdout.strip())
-
-
 def review_inspect(store, registry, args):
     from .evidence import inspect_checkout
     record = governance.Governance(store, registry).get(args.key)
@@ -464,37 +395,17 @@ def review_inspect(store, registry, args):
     return inspect_checkout(workspace, base, record["head_sha"], block["allowed_paths"], record["checks"])
 
 
-def review_merge(store, registry, args):
-    engine = governance.Governance(store, registry, lease=args.lease)
+def review_merge(engine, args):
     record = engine.get(args.key)
     if not record:
         raise ContractError("Unknown governance record")
-    repo = registry["repositories"].get(record["repo"]) or {}
-    steps = ["read PR and reviews", "post " + github_app.CHECK_NAME, "approve exact head",
-             "wait up to 60 s for checks to settle", "merge with sha", "read-only confirmation"]
     if not args.live:
+        repo = engine.registry["repositories"].get(record["repo"]) or {}
+        steps = ["read PR and reviews", "post " + github_app.CHECK_NAME, "approve exact head",
+                 "wait up to 60 s for checks to settle", "merge with sha", "read-only confirmation"]
         return {"dry_run": True, "phase": record["phase"], "head_sha": record["head_sha"],
                 "steps": steps, "blockers": github_app.problems(repo)}
-    try:
-        governance.policy(registry, record["repo"])
-    except ContractError as refusal:
-        # Without review authority only a read-back is left: a merge GitHub already made keeps its receipt.
-        try:
-            return engine.recover(args.key, github.gh_get)
-        except ContractError as exc:
-            raise ContractError(str(refusal) + "; no merge to recover: " + str(exc)) from None
-    blockers = github_app.problems(repo)
-    if not registry["automation_enabled"] or not repo.get("merge_gate_audited") or blockers:
-        raise ContractError("Live governance merge is not enabled: "
-                            + "; ".join(blockers or ["activation gates"]))
-    # A stale checkout could still hold a policy that the owner has since narrowed.
-    trusted_checkout(registry, args, github.gh_get)
-    reads = github.RepoReads(repo["url"], github.gh_get)
-
-    def read_base_tip():
-        return reads.base_tip(github_app.base_branch(repo))
-
-    return engine.merge(args.key, github_app.RepoApp(repo, "merge"), github.gh_get, read_base_tip)
+    return engine.merge(args.key, lambda repo: github_app.RepoApp(repo, "merge"), github.gh_get)
 
 
 def run_checks(manager, store, registry, args):

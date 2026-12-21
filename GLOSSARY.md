@@ -10,6 +10,11 @@ The repository agents start from: it holds the shared instructions and points at
 other repositories. It does not own their code or docs.
 _Avoid_: monorepo
 
+**Trusted checkout**:
+A clean **Home Repo** checkout whose own `config/registry.json` is in use and whose
+`HEAD` matches every governance repository's remote base-branch tip.
+_Avoid_: registry checkout, clean checkout (when meaning the full proof)
+
 ## Work items
 
 **Task**:
