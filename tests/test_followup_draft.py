@@ -6,13 +6,13 @@ from pathlib import Path
 from unittest import mock
 
 from contract_master import __main__ as cli
-from contract_master import followup_draft
+from contract_master import followup
 from contract_master.contracts import ContractError, ROOT, validate
 from contract_master.store import Store
 
 from support import A, B, FakeApp, WorkflowFixture
 
-CARRY = followup_draft.CARRY_OVER
+CARRY = followup.CARRY_OVER
 CORRECTION_1 = "Add missing empty-token rejection in src/parser.py"
 CORRECTION_2 = "Reject whitespace-only token sequences in src/parser.py"
 PASSED = "Keep valid input working"
@@ -281,8 +281,8 @@ class CarryOverTests(FollowupFixture):
     def test_the_manager_builds_one_carry_over_criterion_whatever_the_draft_says(self):
         self.escalated_with_pull_request()
         task = self.manager.task(self.task_id)
-        expected = followup_draft.carry_over_criterion([PASSED])
-        self.assertEqual(followup_draft.passed_criteria(task), [PASSED])
+        expected = followup.carry_over_criterion([PASSED])
+        self.assertEqual(followup.passed_criteria(task), [PASSED])
         variants = {
             "omitted": self.draft(),
             "edited": self.draft(acceptance_criteria=self.draft()["acceptance_criteria"] + [
@@ -292,7 +292,7 @@ class CarryOverTests(FollowupFixture):
         blocks = {}
         for label, draft in variants.items():
             with self.subTest(case=label):
-                block = followup_draft.build(task, draft)["block"]
+                block = followup.build(task, draft)["block"]
                 self.assertEqual(block["acceptance_criteria"][-1], expected)
                 self.assertEqual(block["acceptance_criteria"].count(expected), 1)
                 self.assertEqual([c for c in block["acceptance_criteria"] if c.startswith(CARRY)],

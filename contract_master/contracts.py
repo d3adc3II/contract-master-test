@@ -118,3 +118,80 @@ def _validate(schema, value, location):
             raise ContractError(location + ": invalid format")
     if isinstance(value, int) and "minimum" in schema and value < schema["minimum"]:
         raise ContractError(location + ": below minimum")
+
+
+LABEL_PREFIX = "repo:"
+# Claude adds this to every issue it writes; a person removing it is the approval.
+APPROVAL_LABEL = "needs-approval"
+MANUAL_LABEL = "manual"
+OPS_LABEL = "type:ops"
+
+# An advisory finding that mentions one of these still blocks: the verifier or the
+# coordinator may have under-rated a security, secret-handling, permission, file-mode
+# or sandbox finding, and recording must never wave those through.
+BLOCKING_WORDS = ("secret", "token", "credential", "password", "permission", "chmod", "0777",
+                  "world-writable", "sandbox", "injection", "no_log")
+
+
+def finding_text(finding):
+    """A finding's text; a plain string stands for itself (it is always a correction)."""
+    return finding if isinstance(finding, str) else finding["text"]
+
+
+def finding_severity(finding):
+    """A finding's severity; a legacy plain string counts as blocking."""
+    return "blocking" if isinstance(finding, str) else finding["severity"]
+
+
+def is_correction(finding):
+    """True for anything that must cause rework: strings, blocking, or security advisories."""
+    if finding_severity(finding) == "blocking":
+        return True
+    text = finding_text(finding).lower()
+    return any(word in text for word in BLOCKING_WORDS)
+
+
+def normalize_finding(finding):
+    """The envelope form of a finding: an object whose severity the classifier cannot lower."""
+    severity = "blocking" if is_correction(finding) else "advisory"
+    return {"text": finding_text(finding), "severity": severity}
+
+
+def route(registry, issue):
+    """Check the issue's repository label against the block's repo_id.
+
+    Labels never choose a repository on their own: a missing, unknown or conflicting
+    label, or one that names another repository, needs clarification before dispatch.
+    """
+    labels = issue.get("repo_labels", [])
+    owners = {p["linear_label"]: r for r, p in registry["repositories"].items() if p.get("linear_label")}
+    expected = registry["repositories"][issue["repo_id"]].get("linear_label")
+    if len(labels) > 1:
+        raise ContractError("Conflicting repository labels: " + ", ".join(labels))
+    if labels:
+        label = labels[0]
+        if label not in owners:
+            raise ContractError("Repository label " + label + " is not registered")
+        if owners[label] != issue["repo_id"]:
+            raise ContractError("Repository label " + label + " routes to " + owners[label]
+                                + ", but the automation block names " + issue["repo_id"])
+    elif expected:
+        raise ContractError("Missing repository label " + expected + " for " + issue["repo_id"])
+
+
+def validate_registered_issue(registry, issue):
+    """Verify an executable issue snapshot against registered repository scope and checks."""
+    validate("issue", issue)
+    repo = registry["repositories"].get(issue["repo_id"])
+    if not repo or issue["project_id"] not in repo["linear_projects"]:
+        return None
+    route(registry, issue)
+    if issue["base_commit"] == "0" * 40:
+        raise ContractError("Placeholder base commit is not executable")
+    for path in issue["allowed_scope"]:
+        safe_path(path)
+        if not within(path, repo["allowed_scope"]):
+            raise ContractError("Issue cannot expand registered scope")
+    if not set(issue["required_checks"]).issubset(repo["checks"]):
+        raise ContractError("Issue cannot introduce commands")
+    return repo
