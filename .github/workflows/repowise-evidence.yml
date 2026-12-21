@@ -1,0 +1,41 @@
+name: Repowise evidence
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  evidence:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write   # lets the upload prove it comes from this repository
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.13'
+      - run: python -m pip install jsonschema==4.23.0 py-spy
+      - name: Measure
+        run: py-spy record --subprocesses --rate 25 --format speedscope -o prof.speedscope.json -- python -m unittest discover -s tests
+      - name: Upload runtime evidence to Repowise
+        if: always()
+        continue-on-error: true
+        env:
+          EVIDENCE: "prof.speedscope.json"
+          WORKLOAD: "unittest"
+          CLASS: "unit_test"
+          VALUE_KIND: "cpu"
+        run: |
+          shopt -s globstar nullglob
+          files=()
+          for pattern in $EVIDENCE; do for f in $pattern; do [ -f "$f" ] && files+=(-F "evidence=@$f"); done; done
+          if [ ${#files[@]} -eq 0 ]; then echo "::warning::Repowise: no evidence file found at: $EVIDENCE"; exit 0; fi
+          if [ -n "$VALUE_KIND" ]; then files+=(-F "value_kind=$VALUE_KIND"); fi
+          token=$(curl -sS -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=repowise" | jq -r '.value // empty')
+          curl -sS --fail-with-body --max-time 120 -H "Authorization: Bearer $token" "${files[@]}" \
+            -F "repository=$GITHUB_REPOSITORY" -F "commit=$GITHUB_SHA" \
+            -F "workload=$WORKLOAD" -F "class=$CLASS" -F "environment=linux-ci" \
+            -F "checkout_root=$GITHUB_WORKSPACE" \
+            https://api.repowise.dev/ci/evidence \
+            || echo "::warning::Repowise: evidence upload failed; see the message above."
