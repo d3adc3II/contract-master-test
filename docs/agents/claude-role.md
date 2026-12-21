@@ -52,3 +52,7 @@ session in this checkout. It blocks:
 - direct Linear writes (Linear write tools and `orca linear` write commands).
 
 A guard refusal is a handoff signal: never route around it.
+
+## Repowise
+
+For any question about how, where or why this codebase works, or which files a task involves, you MUST call a Repowise MCP tool first (get_answer for how/where/why questions, search_codebase for an identifier, get_context for callers or a file) before Grep, find or reading files, and pass this rule on in any subagent brief. Use what it returns: open a cited file only for lines it did not show, and skip Grep when it marks a list complete. To edit a file you already know, go straight to it.
