@@ -105,6 +105,19 @@ class CodexMergeTests(WorkflowFixture):
                 self.assertEqual(len(writes(self.app, "approve")), 1)
                 self.assertEqual(len(writes(self.app, "merge")), 1)
 
+    def test_unreadable_pr_is_refused_with_nothing_saved(self):
+        for broken in ({"head": None}, {"user": None}):
+            with self.subTest(broken=broken):
+                self.setUp()
+                self.ready()
+                self.app.pulls[1].update(broken)
+                with self.assertRaisesRegex(ProviderError, "unreadable"):
+                    self.merge()
+                task = self.manager.task(self.task_id)
+                self.assertEqual((task["phase"], task["verification"]["verdict"]), ("awaiting_review", "pass"))
+                self.assertEqual(task.get("merge_steps") or {}, {})
+                self.assertEqual(self.app.writes[-1][0], "open")
+
     def test_rerun_after_merge_only_confirms(self):
         self.ready()
         def down(path): raise ProviderError("GitHub read failed")
@@ -239,13 +252,14 @@ class CodexMergeTests(WorkflowFixture):
 
     def test_revision_during_provider_read_blocks_approval_and_merge(self):
         self.ready()
-        original = self.app.check_runs
+        original = self.app.get
 
-        def changed(commit):
-            self.manager.invalidate_issue(self.issue["issue_id"], "Scope changed")
-            return original(commit)
+        def changed(path):
+            if "/check-runs" in path:
+                self.manager.invalidate_issue(self.issue["issue_id"], "Scope changed")
+            return original(path)
 
-        self.app.check_runs = changed
+        self.app.get = changed
         with self.assertRaises(ContractError):
             self.merge()
         self.assertEqual(writes(self.app, "approve"), [])
@@ -253,13 +267,14 @@ class CodexMergeTests(WorkflowFixture):
 
     def test_late_head_move_returns_task_to_verification_on_the_observed_head(self):
         self.ready()
-        original = self.app.check_runs
+        original = self.app.get
 
-        def changed(commit):
-            self.app.pulls[1]["head"]["sha"] = C
-            return original(commit)
+        def changed(path):
+            if "/check-runs" in path:
+                self.app.pulls[1]["head"]["sha"] = C
+            return original(path)
 
-        self.app.check_runs = changed
+        self.app.get = changed
         with self.assertRaises(ContractError):
             self.merge()
         task = self.manager.task(self.task_id)

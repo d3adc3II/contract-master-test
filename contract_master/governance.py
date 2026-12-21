@@ -221,10 +221,10 @@ class _GovernanceMergeHooks:
         self.read_base_tip, self.base_sha = read_base_tip, base_sha
 
     def guard(self, pull):
-        if (pull.get("head") or {}).get("sha") != self.head:
+        if pull.head_sha != self.head:
             self.engine._reset(self.key, self.head)
             raise ContractError("PR head moved; verify again")
-        if (pull.get("base") or {}).get("ref") != self.branch:
+        if pull.base_ref != self.branch:
             self.engine._reset(self.key, self.head)
             raise ContractError("PR target branch moved; scan and verify again")
         if self.read_base_tip() != self.base_sha:
@@ -502,12 +502,11 @@ class Governance:
 
     @contextmanager
     def _provider_write(self, key, head, app, number, branch, read_base_tip, base_sha):
-        pull = app.pull(number)
-        if ((pull.get("head") or {}).get("sha") != head
-                or (pull.get("base") or {}).get("ref") != branch):
+        pull = app.reads.pull(number)
+        if pull.head_sha != head or pull.base_ref != branch:
             self._reset(key, head)
             raise ContractError("PR head or target branch moved; scan and verify again")
-        if github.human_veto(github.latest_reviews(app.reviews(number))):
+        if app.reads.reviews(number).veto:
             self._mutate(key, head, {"phase": "escalated", "reason": "A human requested changes"})
             raise ContractError("A human requested changes; escalate instead of merging")
         if read_base_tip() != base_sha:

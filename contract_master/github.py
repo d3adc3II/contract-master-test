@@ -1,6 +1,7 @@
 """GitHub reads and what they mean. No review, merge or write operations exist here.
 
-`RepoReads` reads one repository through a `get(path)` adapter, such as `gh_get` (the `gh` CLI).
+`RepoReads` reads one repository through a `get(path)` adapter: `gh_get` (the `gh` CLI) or a
+merge or PR App's installation token (`github_app.RepoApp.get`).
 PR and review replies come back as fixed values (`Pull`, `Reviews`), so callers never read their JSON.
 """
 import base64
@@ -82,6 +83,23 @@ class RepoReads:
     def pull(self, number):
         return parse_pull(self._repo("/pulls/" + str(number)))
 
+    def pull_for_branch(self, branch):
+        """The newest PR from `branch` in this repository, any state, or None."""
+        owner = self.name.split("/", 1)[0]
+        pulls = self._paged("/pulls?state=all&head=" + owner + ":" + branch)
+        return parse_pull(pulls[0]) if pulls else None
+
+    def comments(self, number):
+        """The bodies of a PR's conversation comments."""
+        return [(item.get("body") if isinstance(item, dict) else None) or ""
+                for item in self._paged("/issues/" + str(number) + "/comments")]
+
+    def check_passed(self, commit, name, app_id):
+        """Whether App `app_id` reported check `name` as passed on exactly `commit`."""
+        runs = self._paged("/commits/" + commit + "/check-runs?check_name=" + name, "check_runs")
+        return any(isinstance(run, dict) and run.get("name") == name and (run.get("app") or {}).get("id") == app_id
+                   and run.get("head_sha") == commit and run.get("conclusion") == "success" for run in runs)
+
     def open_pull_numbers(self):
         """The open PRs' numbers; None for an entry without one, so the caller can retry just that PR."""
         return [item.get("number") if isinstance(item, dict) and isinstance(item.get("number"), int)
@@ -157,7 +175,7 @@ class RepoReads:
         return sorted(contexts)
 
 
-def latest_reviews(reviews):
+def _latest_reviews(reviews):
     """Latest decision per reviewer; later dismissals/changes-requested replace earlier ones."""
     latest = {}
     for review in reviews:
@@ -166,12 +184,12 @@ def latest_reviews(reviews):
     return latest
 
 
-def approved_by(latest, identity, commit):
+def _approved_by(latest, identity, commit):
     review = latest.get((identity["login"], identity["type"]))
     return bool(review) and review["state"] == "APPROVED" and review.get("commit_id") == commit
 
 
-def human_veto(latest):
+def _human_veto(latest):
     return any(r["user"]["type"] == "User" and r["state"] == "CHANGES_REQUESTED" for r in latest.values())
 
 
@@ -180,18 +198,18 @@ class Reviews:
 
     def __init__(self, reviews):
         try:
-            self._latest = latest_reviews(reviews)
+            self._latest = _latest_reviews(reviews)
         except (KeyError, TypeError, AttributeError):
             raise ProviderError("GitHub review list is unreadable; preserve review state") from None
 
     def approved_by(self, identity, commit):
         """Whether `identity`'s latest decision approves exactly `commit`."""
-        return approved_by(self._latest, identity, commit)
+        return _approved_by(self._latest, identity, commit)
 
     @property
     def veto(self):
         """Whether a person's latest decision requests changes."""
-        return human_veto(self._latest)
+        return _human_veto(self._latest)
 
 
 FAILED_CONCLUSIONS = ("failure", "cancelled", "timed_out", "action_required", "startup_failure")

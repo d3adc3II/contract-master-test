@@ -1111,6 +1111,20 @@ class PhaseChangeTests(GovernanceFixture):
 
 
 class VerifyAndMergeTests(GovernanceFixture):
+    def test_unreadable_pr_keeps_the_verification_and_writes_nothing(self):
+        for broken in ({"head": None}, {"base": None}):
+            with self.subTest(broken=broken):
+                self.setUp()
+                self.verified()
+                app = self.app()
+                app.pulls[1].update(broken)
+                with self.assertRaisesRegex(ProviderError, "unreadable"):
+                    self.merge(app)
+                record = self.gov.get(KEY)
+                self.assertEqual(record["phase"], "awaiting_merge")
+                self.assertEqual(record["verification"]["verdict"], "pass")
+                self.assertEqual(app.writes, [])
+
     def test_verify_rejects_stale_head_missing_criterion_and_wrong_commit(self):
         record = self.intake()
         good = self.evidence(record)
@@ -1161,13 +1175,14 @@ class VerifyAndMergeTests(GovernanceFixture):
     def test_retarget_during_check_read_stops_before_provider_writes(self):
         self.verified()
         app = self.app()
-        original = app.check_runs
+        original = app.get
 
-        def retarget(commit):
-            app.pulls[1]["base"]["ref"] = "release"
-            return original(commit)
+        def retarget(path):
+            if "/check-runs" in path:
+                app.pulls[1]["base"]["ref"] = "release"
+            return original(path)
 
-        app.check_runs = retarget
+        app.get = retarget
         with self.assertRaises(ContractError):
             self.merge(app)
         self.assertEqual(app.writes, [])
@@ -1399,17 +1414,12 @@ class VerifyAndMergeTests(GovernanceFixture):
                         if name == trigger:
                             clock.now += 81 * 60
 
-                    def pull(self, number):
-                        self._jump("pull")
-                        return super().pull(number)
-
-                    def reviews(self, number):
-                        self._jump("reviews")
-                        return super().reviews(number)
-
-                    def check_runs(self, commit):
-                        self._jump("check_runs")
-                        return super().check_runs(commit)
+                    def get(self, path):
+                        route = path.split("?", 1)[0]
+                        self._jump("reviews" if route.endswith("/reviews") else
+                                   "check_runs" if route.endswith("/check-runs") else
+                                   "pull" if "/pulls/" in route else None)
+                        return super().get(path)
 
                 app = JumpingApp()
                 app.pulls[1] = copy.deepcopy(self.pull)

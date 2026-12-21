@@ -12,6 +12,7 @@ import time
 import urllib.error
 import urllib.request
 from .contracts import ContractError, ProviderError
+from . import github
 from .github import repo_name
 
 API = "https://api.github.com"
@@ -171,6 +172,7 @@ class RepoApp:
         self.app_id = int(self.app["app_id"])
         self.transport, self.key_reader, self.signer = transport, key_reader, signer
         self._token = None
+        self.reads = github.RepoReads(policy["url"], self.get)
 
     def token(self):
         if self._token is None:
@@ -186,15 +188,11 @@ class RepoApp:
     def call(self, method, path, body=None):
         return self.transport(method, "/repos/" + self.repo + path, body, "token " + self.token())
 
+    def get(self, path):
+        """The read adapter for `self.reads`: one GitHub read with this App's installation token."""
+        return self.transport("GET", "/" + path, None, "token " + self.token())
+
     # Pull requests
-    def pull(self, number):
-        return self.call("GET", "/pulls/" + str(number))
-
-    def find_pull(self, branch):
-        owner = self.repo.split("/", 1)[0]
-        pulls = self.call("GET", "/pulls?state=all&per_page=100&head=" + owner + ":" + branch)
-        return pulls[0] if pulls else None
-
     def open_pull(self, branch, base, title, body):
         return self.call("POST", "/pulls", {"head": branch, "base": base, "title": title, "body": body})
 
@@ -215,19 +213,6 @@ class RepoApp:
             raise ProviderError("Push of task branch failed (not a fast-forward or no access)")
 
     # Codex review and merge
-    def reviews(self, number):
-        result, page = [], 1
-        while True:
-            batch = self.call("GET", "/pulls/" + str(number) + "/reviews?per_page=100&page=" + str(page))
-            result.extend(batch)
-            if len(batch) < 100:
-                return result
-            page += 1
-
-    def check_runs(self, commit):
-        runs = self.call("GET", "/commits/" + commit + "/check-runs?check_name=" + CHECK_NAME)
-        return runs.get("check_runs", [])
-
     def create_check(self, commit, summary, author="antigravity"):
         return self.call("POST", "/check-runs", {
             "name": CHECK_NAME, "head_sha": commit, "status": "completed", "conclusion": "success",
@@ -242,15 +227,6 @@ class RepoApp:
         return self.call("PUT", "/pulls/" + str(number) + "/merge", {"sha": commit, "merge_method": method})
 
     # Closing a superseded pull request
-    def issue_comments(self, number):
-        result, page = [], 1
-        while True:
-            batch = self.call("GET", "/issues/" + str(number) + "/comments?per_page=100&page=" + str(page))
-            result.extend(batch)
-            if len(batch) < 100:
-                return result
-            page += 1
-
     def comment(self, number, body):
         return self.call("POST", "/issues/" + str(number) + "/comments", {"body": body})
 
