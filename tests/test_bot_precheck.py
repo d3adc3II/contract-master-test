@@ -1,4 +1,4 @@
-"""scripts/bot_precheck.py: wake Ops watch and PR desk only when findings change (docs/plans/bot-precheck.md)."""
+"""scripts/bot_precheck.py: wake Sweepie and PR desk only when findings change (docs/plans/bot-precheck.md)."""
 import contextlib
 import importlib.util
 import io
@@ -277,7 +277,7 @@ class MainTests(unittest.TestCase):
                                                      "orca:skew:rh3=1.4.302,rh1-cli=1.4.299,rh1-app=1.4.274"],
                                         "daily": "2026-12-09"}))
             self.assertEqual(self.main(directory, "ops", ops())[0], 0)
-            self.assertEqual(json.loads(path.read_text())["findings"], [])
+            self.assertEqual(json.loads(path.read_text())["findings"], ["sweep:never-ran"])
             self.assertEqual(self.main(directory, "ops", ops())[0], 1)
 
     def test_main_ops_after_daily_and_quiet_skips(self):
@@ -293,7 +293,36 @@ class MainTests(unittest.TestCase):
                 gate.write_text(json.dumps({"target": "1.4.315", "outcome": outcome}))
                 self.assertEqual(self.main(directory, "ops", ops())[0], 0)
                 state = json.loads((Path(directory) / "bot-precheck-ops.json").read_text())
-                self.assertEqual(state["findings"], expected)
+                self.assertEqual(state["findings"], ["sweep:never-ran"] + expected)
+
+    def test_main_ops_reports_the_checkout_sweep(self):
+        fine = {"ran_at": NOW - HOUR, "error": None, "not_hidden": [], "removable": [], "removed": [], "kept": {},
+                "idle": []}
+        cases = [
+            (None, ["sweep:never-ran"]),
+            ({**fine, "error": "RuntimeError()"}, ["sweep:failed"]),
+            ({**fine, "ran_at": NOW - 13 * 24 * HOUR}, ["sweep:missed"]),
+            ({**fine, "not_hidden": ["/x"]}, ["sweep:not-hidden:1"]),
+            (fine, []),
+        ]
+        for result, expected in cases:
+            with self.subTest(expected=expected), tempfile.TemporaryDirectory() as directory:
+                if result:
+                    (Path(directory) / "sweep-result.json").write_text(json.dumps(result))
+                self.main(directory, "ops", ops())
+                state = json.loads((Path(directory) / "bot-precheck-ops.json").read_text())
+                self.assertEqual([item for item in state["findings"] if not item.startswith("sweep:list:")], expected)
+
+    def test_main_ops_wakes_when_the_sweep_lists_change_and_not_when_only_the_time_does(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "sweep-result.json"
+            result = {"ran_at": NOW - HOUR, "error": None, "not_hidden": [], "removable": [], "removed": [],
+                      "kept": {"/a": "in use"}, "idle": []}
+            codes = []
+            for change in ({}, {"ran_at": NOW}, {"kept": {"/a": "in use", "/b": "in use"}}):
+                path.write_text(json.dumps({**result, **change}))
+                codes.append(self.main(directory, "ops", ops())[0])
+            self.assertEqual(codes, [0, 1, 0])
 
     def test_main_error_wakes_and_keeps_state(self):
         with tempfile.TemporaryDirectory() as directory:

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Orca precheck for the Ops watch and PR desk bots: start the agent only when findings change (read-only).
+"""Orca precheck for the Sweepie and PR desk bots: start the agent only when findings change (read-only).
 
 Design: docs/plans/bot-precheck.md. Exit 0 starts the agent, exit 1 skips the run. Findings are short strings
 without timestamps, compared with the last run's set in a state file. A new finding wakes the bot, and so does a
@@ -12,6 +12,7 @@ retired from monitoring and is never contacted. Any error prints the reason and 
     python3 scripts/bot_precheck.py ops|prs [--state-dir DIR]
 """
 import argparse
+import hashlib
 import json
 import re
 import shutil
@@ -27,6 +28,7 @@ COORDINATOR = "c0e63d16-c147-40b2-bb1b-5698891f2ff0"
 STALE_SECONDS = 26 * 3600
 QUIET_RUNS = ("completed", "running", "dispatched", "skipped_precheck")
 FINE = ("SUCCESS", "NEUTRAL", "SKIPPED")
+SWEEP_SECONDS = 12 * 24 * 3600  # scripts/sweep_checkouts.py runs on the 1st, 11th and 21st: 11 days at most
 BOTS = ("coderabbitai",)
 ZONE = ZoneInfo("Asia/Singapore")
 DAILY_HOUR = 8
@@ -144,6 +146,23 @@ def upgrade_findings(path):
     return set() if state["outcome"] == "done" else {"upgrade:{}:{}".format(state["target"], state["outcome"])}
 
 
+def sweep_findings(path, now):
+    """Report the last checkout sweep (scripts/sweep_checkouts.py): failed, missed, or with lists that changed."""
+    if not path.exists():
+        return {"sweep:never-ran"}
+    result = json.loads(path.read_text())
+    found = set()
+    if now - result["ran_at"] > SWEEP_SECONDS:
+        found.add("sweep:missed")
+    if result["error"]:
+        return found | {"sweep:failed"}
+    if result["not_hidden"]:
+        found.add("sweep:not-hidden:" + str(len(result["not_hidden"])))
+    lists = json.dumps([result[key] for key in ("removable", "removed", "kept", "idle")], sort_keys=True)
+    found.add("sweep:list:" + hashlib.sha256(lists.encode()).hexdigest()[:12])
+    return found
+
+
 def host_findings(run):
     """Report RH3's pending skill updates and alma-worker's version drift (read-only); RH1 is retired."""
     rh3 = versions(run([orca(), "--version"], text=True), 1)[0]
@@ -213,6 +232,7 @@ def main(argv=None, run=None, now=None):
         if args.mode == "ops":
             findings = ops_findings(run, now) | host_findings(run)
             findings |= upgrade_findings(Path(args.state_dir) / "orca-upgrade.json")
+            findings |= sweep_findings(Path(args.state_dir) / "sweep-result.json", now)
         else:
             findings = prs_findings(run, repos(ROOT / "config/registry.json"))
         wake, new_state = decide(args.mode, findings, state, now)

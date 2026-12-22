@@ -34,6 +34,18 @@ _Avoid_: try, run, retry
 The manager's record of one governance PR, keyed `<repo>#<number>`; never a task.
 _Avoid_: review task, PR task
 
+## Workspaces and checkouts
+
+**Workspace**:
+A place in Orca where a person or their agents work, such as a repository or a branch
+of it. Its owner decides when it goes.
+_Avoid_: checkout (for this), worktree (names the git mechanism)
+
+**Task checkout**:
+A copy of a repository made to implement, verify or merge one task or governance PR.
+It has no purpose once that work is finished.
+_Avoid_: workspace, verification folder
+
 ## Verification
 
 **Verdict**:

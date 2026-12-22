@@ -65,6 +65,14 @@ class OrcaUpgradeGateDocsTests(unittest.TestCase):
         self.assertNotIn("It has not yet run against a real Dispatch", plan)
 
 
+class CheckoutSweepDocsTests(unittest.TestCase):
+    def test_the_installed_unit_only_reports(self):
+        unit = read("scripts/sweepie/sweepie.service")
+        commands = [line for line in unit.splitlines() if line.startswith("ExecStart=")]
+        self.assertEqual(commands, ["ExecStart=/usr/bin/python3 scripts/sweep_checkouts.py"])
+        self.assertIn("sweep_checkouts.py --delete", read("docs/operations/orca.md"))
+
+
 class CheckoutCleanupDocsTests(unittest.TestCase):
     def test_orca_md_gives_a_removal_command_without_variables(self):
         text = read("docs/operations/orca.md").split("### Independent verification", 1)[1]
