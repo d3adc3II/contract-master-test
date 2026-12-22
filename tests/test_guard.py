@@ -7,6 +7,8 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
+
 from contract_master import guard
 from contract_master.contracts import ROOT
 from contract_master.store import Store
@@ -75,12 +77,16 @@ class GuardTests(unittest.TestCase):
     def test_spec_files_in_temp_are_allowed(self):
         self.assertIsNone(self.blocked(write(tempfile.gettempdir() + "/claude-1/spec.md")))
         self.assertIsNone(self.blocked(write("spec.md", cwd=tempfile.gettempdir())))
+        notebook = {"notebook_path": tempfile.gettempdir() + "/n.ipynb"}
+        self.assertIsNone(self.blocked({"tool_name": "NotebookEdit", "tool_input": notebook}))
 
     def test_commit_push_and_merge_are_blocked(self):
         for command in ("git commit -m x", "git -C /repo push origin main", "cd x && git commit -F m.txt",
-                        "GIT_AUTHOR_NAME=a git commit", "/usr/bin/gh pr merge 5 --squash"):
+                        "GIT_AUTHOR_NAME=a git commit", "/usr/bin/gh pr merge 5 --squash",
+                        "git -c a=b --no-pager commit -m x", "git --git-dir /r/.git push", "git push > /dev/null 2>&1"):
             self.assertIsNotNone(self.blocked(bash(command)), command)
-        for command in ("git status", "git log --grep commit", "gh pr view 5", "echo git commit",
+        for command in ("git status", "git log --grep commit", "gh pr view 5", "echo git commit", "echo pr merge",
+                        "git", "git -C", "git -C commit status", "git --version",
                         "python3 -m contract_master codex-merge T tok"):
             self.assertIsNone(self.blocked(bash(command)), command)
 
@@ -129,6 +135,17 @@ class GuardTests(unittest.TestCase):
             self.assertIsNotNone(reason, command)
         self.assertIn("--on rh1-d3 --agent opencode2", self.blocked(bash("orca orchestration worker-start")))
         self.assertIsNotNone(self.blocked(bash("timeout 60 orca orchestration worker-start --agent codex")))
+        self.assertIn("--agent None", self.blocked(bash("orca orchestration worker-start --on rh1-d3 --agent")))
+
+    def test_only_a_complete_enabled_deepseek_runner_is_registered(self):
+        start = "orca orchestration worker-start --on rh1-d3"
+        runner = json.loads((self.root / "config/deepseek.json").read_text())
+        for change, command in (({"role": "verifier"}, start + " --agent opencode2"),
+                                ({"agent": None}, start),
+                                ({"environment": None}, "orca orchestration worker-start --agent opencode2")):
+            with self.subTest(change=change):
+                (self.root / "config/deepseek.json").write_text(json.dumps({**runner, **change}))
+                self.assertIn("(none enabled)", self.blocked(bash(command)))
 
     def test_worker_start_as_an_argument_is_not_a_launch(self):
         for command in ("rg worker-start docs/operations/orca.md", "echo worker-start",
@@ -142,7 +159,9 @@ class GuardTests(unittest.TestCase):
                         "/usr/bin/sqlite3 db",
                         "python3 -c \"import sqlite3; sqlite3.connect('.state/manager.sqlite3')\"",
                         "cat .state/manager.sqlite3 | strings",
-                        "timeout 5 sqlite3 .state/manager.sqlite3"):
+                        "timeout 5 sqlite3 .state/manager.sqlite3",
+                        "python3 -m sqlite3 .state/manager.sqlite3",
+                        "tar -m contract_master -f .state/manager.sqlite3"):
             reason = self.blocked(bash(command))
             self.assertIsNotNone(reason, command)
             self.assertIn("outbox-list", reason)
@@ -201,7 +220,8 @@ class GuardTests(unittest.TestCase):
                         "/usr/bin/orca linear status set T-1 --to Done", "cd x && orca linear relation add a b"):
             self.assertIsNotNone(self.blocked(bash(command)), command)
         for command in ("orca linear issue T-1", "orca linear list-issues", "orca linear team labels",
-                        "orca linear", "orca linear --help", "echo orca linear save-issue",
+                        "orca linear", "orca linear --help", "orca linear --help save-issue",
+                        "echo orca linear save-issue",
                         "python3 -m contract_master flush-one", "python3 -m contract_master flush"):
             self.assertIsNone(self.blocked(bash(command)), command)
 
@@ -242,7 +262,19 @@ class GuardTests(unittest.TestCase):
                                     capture_output=True, text=True, input=json.dumps(bash(command)), env=env)
             self.assertEqual(result.returncode, expected, command + ": " + result.stderr)
 
+    def test_a_wrapper_is_looked_through_only_when_it_runs_something(self):
+        for command in ("env -S 'git push'", "env -i A=1 git push", "nice -n5 git push", "command git push",
+                        "timeout -k 5 60 nohup git push", "exec -a x git push", "nohup -- git push"):
+            self.assertIn("Blocked git push", self.blocked(bash(command)) or "", command)
+        for command in ("env", "env A=1", "env -u", "env -S", "A=1", "timeout 5", "nohup",
+                        "command -v agy", "command -V agy"):
+            self.assertIsNone(self.blocked(bash(command)), command)
+
+    def test_a_redirection_does_not_end_a_command(self):
+        self.assertEqual(guard.segments("a 2>&1 b; c"), [["a", "2", ">&", "1", "b"], ["c"]])
+
     def test_other_tools_pass(self):
+        self.assertIsNone(self.blocked({"tool_name": "mcp__docs__create_page", "tool_input": {}}))
         self.assertIsNone(self.blocked({"tool_name": "Read", "tool_input": {"file_path": "/etc/hosts"}}))
 
     def test_real_registry_allows_the_configured_runner(self):
@@ -301,6 +333,11 @@ class GuardTests(unittest.TestCase):
         empty = self.root / "empty/manager.sqlite3"
         Store(empty)
         self.assertFalse(guard.turn_active(empty))
+        with mock.patch.object(guard, "DATABASE", database), mock.patch.dict(os.environ):
+            os.environ.pop(guard.DATABASE_ENV, None)
+            self.assertTrue(guard.turn_active())
+            os.environ[guard.DATABASE_ENV] = str(empty)
+            self.assertFalse(guard.turn_active())
 
     def test_main_exit_codes(self):
         live, idle = self.lease_database(), self.root / "none.sqlite3"
@@ -308,6 +345,7 @@ class GuardTests(unittest.TestCase):
         self.assertEqual(guard.main(io.StringIO(push), io.StringIO(), idle), 0)
         self.assertEqual(guard.main(io.StringIO("not json"), io.StringIO(), idle), 0)
         self.assertEqual(guard.main(io.StringIO("not json"), io.StringIO(), live), 2)
+        self.assertEqual(guard.main(io.StringIO("[]"), io.StringIO(), live), 2)
         self.assertEqual(guard.main(io.StringIO(json.dumps({"tool_name": "Read"})), io.StringIO(), live), 0)
         for database, code in ((live, 2), (idle, 0)):
             environment = dict(os.environ, **{guard.DATABASE_ENV: str(database)})
