@@ -46,7 +46,8 @@ ListTeamMembers ListTeamResources ListTeams ListUserSkills ListUsers ListWorkspa
 QueryInitiativeActivity QueryIssueActivity QueryProjectActivity ReadFile ReadSkillGuide
 RetrieveEntities SearchDocumentation SearchEntities ViewImage
 """.split())
-LINEAR_READ_COMMANDS = {"issue", "list-issues", "list", "search", "team", "project", "--help", "-h"}
+HELP_OPTIONS = {"--help", "-h"}
+LINEAR_READ_COMMANDS = {"issue", "list-issues", "list", "search", "team", "project"} | HELP_OPTIONS
 LINEAR_VALUE_OPTIONS = {"--workspace", "--environment", "--pairing-code"}
 ORCA_ENV_RE = re.compile(r"^\$\{?ORCA(?:_CLI_COMMAND)?(?::-[^}]*)?\}?$")
 WRAPPER_VALUE_OPTIONS = {
@@ -192,20 +193,21 @@ def _check_words(words, root):
     words = _unwrap(words)
     if not words:
         return None
-    program = _program(words)
+    program, rest = Path(words[0]).name, words[1:]
     if _touches_database(words, program):
         return RAW_DATABASE
-    if program == "agy" or (program == "codex" and CODEX_RUN_SUBCOMMANDS & set(_after(words, "codex"))):
+    if program == "agy" or (program == "codex" and CODEX_RUN_SUBCOMMANDS & set(rest)):
         return RAW_VERIFIER
-    if program == "git" and _git_subcommand(words) in ("commit", "push"):
-        return "Blocked git " + _git_subcommand(words) + ". " + HANDOFF
-    if program == "gh" and _after(words, "gh")[:2] == ["pr", "merge"]:
+    if program == "git":
+        after = _skip_options(rest, GIT_OPTIONS_WITH_VALUE)
+        if after and after[0] in ("commit", "push"):
+            return "Blocked git " + after[0] + ". " + HANDOFF
+    if program == "gh" and rest[:2] == ["pr", "merge"]:
         return "Blocked gh pr merge: only the Codex App merges, through codex-merge or review-merge."
     if _is_orca(words[0]):
-        rest = words[1:]
         # Global options may precede the group, so find it; an unknown word after it fails closed.
         if "linear" in rest:
-            after = _skip_linear_options(rest[rest.index("linear") + 1:])
+            after = _skip_options(rest[rest.index("linear") + 1:], LINEAR_VALUE_OPTIONS, HELP_OPTIONS)
             if after and after[0] not in LINEAR_READ_COMMANDS:
                 return LINEAR_WRITE
     for name in ("--agent", "--provider"):
@@ -236,22 +238,16 @@ def _is_orca(word):
     return bool(word) and (Path(word).name.startswith("orca") or bool(ORCA_ENV_RE.fullmatch(word)))
 
 
-def _skip_linear_options(words):
+def _skip_options(words, with_value, stop=()):
+    """The words from the first one that is no option, or that is in `stop`; `with_value` options take a second word."""
     index = 0
-    while index < len(words):
-        word = words[index]
-        if word in LINEAR_VALUE_OPTIONS:
-            index += 2
-        elif word in ("--help", "-h"):
-            return words[index:]
-        elif word.startswith("-"):
-            index += 1
-        else:
-            return words[index:]
-    return []
+    while index < len(words) and words[index].startswith("-") and words[index] not in stop:
+        index += 2 if words[index] in with_value else 1
+    return words[index:]
 
 
 def _unwrap(words):
+    """The simple command without its environment assignments and wrappers (`env`, `timeout`, ...)."""
     rest = list(words)
     while rest:
         while rest and _is_env_assignment(rest[0]):
@@ -309,35 +305,6 @@ def _check_worker_start(words, root):
     return ("Blocked worker-start with --on " + str(pair[0]) + " --agent " + str(pair[1])
             + ": implementation workers must be a registered DeepSeek runner (" + wanted + "). "
             + "The start never reached Orca, so no Dispatch exists; fix the flags and run it once.")
-
-
-def _program(words):
-    for word in words:
-        if "=" in word and not word.startswith(("-", "/", ".")) and word.split("=", 1)[0].isidentifier():
-            continue
-        return Path(word).name
-    return None
-
-
-def _after(words, program):
-    for index, word in enumerate(words):
-        if Path(word).name == program:
-            return words[index + 1:]
-    return []
-
-
-def _git_subcommand(words):
-    rest = _after(words, "git")
-    index = 0
-    while index < len(rest):
-        word = rest[index]
-        if word in GIT_OPTIONS_WITH_VALUE:
-            index += 2
-        elif word.startswith("-"):
-            index += 1
-        else:
-            return word
-    return None
 
 
 def _flag(words, name):
