@@ -22,8 +22,9 @@ Behaviour does not change: same commands, arguments, lease needs, results and re
 - `tests/test_commands.py` runs each command through the parser and `run`. The table `CALLS` holds
   the words, the call they must make and its arguments. The modules are replaced by fakes with the
   real names and signatures, so a wrong method name or argument count fails too.
-- `OWN_TEST` names the commands that do more than pass their arguments on. Both together must equal
+- `OWN_TEST` names the commands that one row cannot show. Both together must equal
   `COMMAND_RECORDS`, so a new command without an entry fails the suite.
+- Other tests check how `Call` opens each module: the database, registry, lease and Linear workspace.
 - `known_record` holds the refusal. `review-show` uses it directly, so `review_show` is gone.
 
 ## Rejected
@@ -32,7 +33,7 @@ Behaviour does not change: same commands, arguments, lease needs, results and re
   connection was missing.
 - **A test that reads the handlers' source.** It would repeat the records instead of running them.
 - **`known_record` in `governance.py`.** `verify`, `merge` and `confirm` make the same refusal, but
-  inside their own transactions.
+  load the record in a transaction of their own.
 
 ## Not in this change
 
