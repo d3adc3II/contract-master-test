@@ -183,6 +183,19 @@ def awaiting_approval(issue):
     return APPROVAL_LABEL in _label_names(issue)
 
 
+def hold_reason(full):
+    """Why triage leaves this issue alone, without a comment; None when it goes on. The first rule wins."""
+    issue = full["issue"]
+    if awaiting_approval(issue):
+        return "Awaiting approval: remove the " + APPROVAL_LABEL + " label"
+    if full.get("children"):
+        return "Tracking parent; executable children own the work"
+    labels = _label_names(issue)
+    if MANUAL_LABEL in labels or (OPS_LABEL in labels and not _block_matches(issue)):
+        return "Manual/ops issue; automation skipped"
+    return None
+
+
 # Advice only: an issue over this many acceptance criteria gets a split warning, never a refusal.
 ACCEPTANCE_CRITERIA_LIMIT = 6
 
@@ -236,20 +249,10 @@ class Intake:
         full = self.orca.issue(summary["identifier"], self.workspace)
         state = full["issue"]["state"]["type"]
         self.manager.dependency(summary["id"], provider_status(state), full["issue"]["updatedAt"])
-        if awaiting_approval(full["issue"]):
-            # Unapproved Claude-written issue: hold it silently until a person removes the label.
-            reason = "Awaiting approval: remove the " + APPROVAL_LABEL + " label"
-            self.manager.invalidate_issue(summary["id"], reason)
-            return {"queued": False, "issue": summary["identifier"], "reason": reason}
-        if full.get("children"):
-            reason = "Tracking parent; executable children own the work"
-            self.manager.invalidate_issue(summary["id"], reason)
-            return {"queued": False, "issue": summary["identifier"], "reason": reason}
-        labels = _label_names(full["issue"])
-        if MANUAL_LABEL in labels or (OPS_LABEL in labels and not _block_matches(full["issue"])):
-            reason = "Manual/ops issue; automation skipped"
-            self.manager.invalidate_issue(summary["id"], reason)
-            return {"queued": False, "issue": summary["identifier"], "reason": reason}
+        held = hold_reason(full)
+        if held:
+            self.manager.invalidate_issue(summary["id"], held)
+            return {"queued": False, "issue": summary["identifier"], "reason": held}
         try:
             snapshot = normalize(full)
             related = [r["relatedIssue"] for r in full.get("relations", []) if "relatedIssue" in r]
