@@ -16,15 +16,17 @@ The churn is one feature being hardened, not a file that keeps changing. Four of
    flag. A wrong pair could leave the coordinator disabled, or make the gate forget that it froze it.
 2. **5 of 10 refusals had no test that fails without them**, among them a list of runs or workers
    that never ends, and a coordinator that does not become disabled.
-3. **The separate time limit for putting the coordinator back was not tested** in the script's own
+3. **Two recovery rules were not tested**: a failed save is an error, and "frozen" is saved before the
+   coordinator is disabled, so that an interrupted freeze can be undone.
+4. **The separate time limit for putting the coordinator back was not tested** in the script's own
    default runner. A wrong limit there leaves the coordinator disabled after slow checks.
 
 ## Design
 
 Behaviour does not change: same commands, exit codes, output and state file.
 
-- `FROZEN` lists every outcome the gate saves and its flag. `save` and `refuse` take only the outcome;
-  an outcome that is not in the table is an error.
+- `FROZEN_AFTER` lists every outcome the gate saves and its flag. `save` and `refuse` take only the
+  outcome. A new outcome must be added there: one that is missing stops the command with a `KeyError`.
 - The new tests are in `tests/test_orca_upgrade_gate.py`, against its fake host. One runs `freeze`
   with the default runner and checks the deadline of each command.
 

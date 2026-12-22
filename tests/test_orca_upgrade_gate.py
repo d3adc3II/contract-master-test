@@ -233,7 +233,17 @@ class CheckTests(GateCase):
                 self.assertEqual((code, result["reasons"]), (1, ["probe record missing or unreadable"]))
 
     def test_target_must_be_a_version(self):
-        self.assertEqual(self.main(Host(), "check", "--target", "latest")[0], 1)
+        host = Host()
+        self.assertEqual(self.main(host, "check", "--target", "latest")[1]["reasons"],
+                         ["target is not a version: latest"])
+        self.assertEqual(host.calls, [])
+
+    def test_a_pin_commit_time_without_a_zone_refuses(self):
+        host = Host()
+        host.answers["commits?path="][0]["commit"]["committer"]["date"] = "2026-12-20T00:00:00"
+        reasons = self.main(host, "check", "--target", NEW)[1]["reasons"]
+        self.assertEqual(len(reasons), 1)
+        self.assertIn("time without a zone", reasons[0])
 
 
 class FreezeTests(GateCase):
@@ -251,6 +261,19 @@ class FreezeTests(GateCase):
         self.assertEqual(self.main(host, "freeze", "--target", NEW)[0], 1)
         self.assertEqual(host.edits(), [])
         self.assertEqual((self.state()["outcome"], self.state()["frozen"]), ("refused", False))
+
+    def test_frozen_is_saved_before_the_coordinator_is_disabled(self):
+        # Otherwise a freeze killed in between leaves it disabled, and unfreeze would refuse to enable it.
+        host, saved = Host(), []
+        host.on_disable = lambda h: saved.append((self.state()["outcome"], self.state()["frozen"]))
+        self.main(host, "freeze", "--target", NEW)
+        self.assertEqual(saved, [("frozen", True)])
+
+    def test_a_freeze_that_cannot_be_saved_leaves_the_coordinator_enabled(self):
+        host = Host()
+        with self.failing_write("frozen"):
+            self.assertEqual(self.main(host, "freeze", "--target", NEW)[0], 1)
+        self.assertEqual((host.enabled, host.edits()), (True, []))
 
     def test_a_coordinator_that_does_not_become_disabled_refuses(self):
         host = Host()
@@ -568,6 +591,12 @@ class RecordProbeTests(GateCase):
                 self.isolation(**changes)
                 self.refused()
 
+    def test_times_that_both_lack_a_zone_are_refused(self):
+        host = Host()
+        host.answers["commits?path="][0]["commit"]["committer"]["date"] = "2026-12-20T00:00:00"
+        self.isolation(checked_at="2026-12-20T01:59:00")
+        self.refused(host)
+
     def test_missing_or_malformed_isolation_result_is_refused(self):
         path = self.dir / "probe-isolation" / (DISPATCH + ".json")
         for text in ("{", "[]", None):
@@ -595,7 +624,7 @@ class RecordProbeTests(GateCase):
         self.assertEqual(self.record(host, "ctx_1/../ctx_1")[1]["reasons"], ["not a Dispatch id: ctx_1/../ctx_1"])
 
 
-class RealCommandTests(GateCase):
+class DefaultRunnerTests(GateCase):
     def test_the_checks_share_one_budget_and_putting_the_coordinator_back_has_its_own(self):
         host, now, deadlines = Host(), [1000.0], []
         host.on_disable = lambda h: h.answers.update({"turn-check": FAILED})
@@ -626,6 +655,16 @@ class WriteTests(unittest.TestCase):
             self.assertEqual(json.loads(path.read_text()), {"n": 1})
             self.assertEqual(sorted(item.name for item in Path(directory).iterdir()), ["result.json", "result.tmp"])
             self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+
+    def test_a_failed_write_is_an_error_and_keeps_the_old_file(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "result.json"
+            gate.write(path, {"n": 1})
+            with mock.patch.object(gate.os, "replace", side_effect=OSError(28, "No space left")):
+                with self.assertRaises(OSError):
+                    gate.write(path, {"n": 2})
+            self.assertEqual(json.loads(path.read_text()), {"n": 1})
+            self.assertEqual([item.name for item in Path(directory).iterdir()], ["result.json"])
 
 
 if __name__ == "__main__":

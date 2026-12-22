@@ -37,7 +37,7 @@ BUSY_PHASES = ("implementing", "verifying", "awaiting_review")
 PIN_REPO = "repos/d3hl/pve-orchenv/"
 PIN_PATH = "ansible/roles/worker_host/vars/main.yml"
 # Every outcome this gate saves, and whether the coordinator then counts as frozen by this gate.
-FROZEN = {"refused": False, "frozen": True, "failed": True, "done": False}
+FROZEN_AFTER = {"refused": False, "frozen": True, "failed": True, "done": False}
 TARGET = re.compile(r"\d+\.\d+\.\d+")
 DISPATCH = re.compile(r"ctx_[0-9a-f]+")
 UNREADABLE = (subprocess.SubprocessError, OSError, RuntimeError, ValueError, KeyError, TypeError, AttributeError,
@@ -191,7 +191,7 @@ class Gate:
 
     def save(self, target, outcome, reasons=(), enabling=False):
         """`enabling`: this gate may have enabled the coordinator already, so a disabled one may be someone else's."""
-        write(self.state_path, {"target": target, "outcome": outcome, "frozen": FROZEN[outcome],
+        write(self.state_path, {"target": target, "outcome": outcome, "frozen": FROZEN_AFTER[outcome],
                                 "enabling": enabling, "reasons": list(reasons),
                                 "at": datetime.now().astimezone().isoformat(timespec="seconds")})
 
