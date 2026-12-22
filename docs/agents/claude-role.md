@@ -46,9 +46,10 @@ While a coordinator turn holds the turn lease (`turn-start` to `turn-end`), the 
 session in this checkout. It blocks:
 
 - file edits outside the temp directory, `git commit`, `git push` and `gh pr merge`;
-- subagents that are not read-only, handoffs to Claude, and `worker-start` to anything but
+- subagents that are not read-only, the Workflow tool, handoffs to Claude, and `worker-start` to anything but
   a registered DeepSeek runner;
 - raw access to the manager database;
-- direct Linear writes (Linear write tools and `orca linear` write commands).
+- direct Linear writes (Linear write tools and `orca linear` write commands), and GitHub MCP
+  tools that are not reads.
 
 A guard refusal is a handoff signal: never route around it.

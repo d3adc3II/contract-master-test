@@ -125,6 +125,8 @@ class GuardTests(unittest.TestCase):
     def test_a_comment_hides_only_itself(self):
         for command in ("git status # check\ngit push", "# it's time\ngit push", "curl x/a#b && git push",
                         "echo '#' ; git push", "echo \\# ; git push", "ls # a \\\ngit push", "echo $# && git push",
+                        "echo $(date)#1 && git push", "echo \\;#; git push", "echo a\\ #b && git push",
+                        "echo a \\\n# it's\ngit push", "(ls) # a\ngit push",
                         "bash -c 'ls # a\ngit push'"):
             self.assertIn("Blocked git push", self.blocked(bash(command)) or "", command)
         for command in ("git status # git push", "git status # it's fine; git push", "#git push", "ls;#git push",
@@ -134,6 +136,7 @@ class GuardTests(unittest.TestCase):
 
     def test_a_shell_script_file_keeps_the_other_rules(self):
         self.assertIn("--agent claude", self.blocked(bash("bash start.sh --agent claude")))
+        self.assertIn("--agent claude", self.blocked(bash("bash -c 'echo a' --agent claude")))
         self.assertIn("raw access", self.blocked(bash("bash read.sh .state/manager.sqlite3")))
 
     def test_refusals_name_antigravity_for_verification_and_the_codex_app_for_merge(self):
@@ -198,7 +201,8 @@ class GuardTests(unittest.TestCase):
         for command in ("orca orchestration --json worker-start --on local --agent codex",
                         "orca --json orchestration worker-start --agent codex",
                         "orca --environment x orchestration --environment y worker-start --agent codex",
-                        "$ORCA orchestration --pairing-code c worker-start --agent codex"):
+                        "$ORCA orchestration --pairing-code c worker-start --agent codex",
+                        "orca orchestration --on local worker-start --agent codex"):
             self.assertIn("registered DeepSeek runner", self.blocked(bash(command)) or "", command)
         for command in ("orca orchestration --json worker-start --on rh1-d3 --agent opencode2",
                         "orca orchestration --json worker-list", "orca orchestration", "orca --json"):
@@ -281,10 +285,11 @@ class GuardTests(unittest.TestCase):
             for name in ("merge_pull_request", "push_files", "create_or_update_file", "delete_file",
                          "create_pull_request",
                          "update_pull_request_branch", "pull_request_review_write", "issue_write", "get", "",
-                         "mergePullRequest"):
+                         "mergePullRequest", "mark_all_notifications_read", "actions_run_trigger", "projects_write"):
                 with self.subTest(server=server, tool=name):
                     self.assertIn("GitHub", self.blocked({"tool_name": server + name, "tool_input": {}}) or "")
-            for name in ("get_file_contents", "list_commits", "search_code", "pull_request_read", "issue_read"):
+            for name in ("get_file_contents", "list_commits", "search_code", "pull_request_read", "issue_read",
+                         "actions_get", "projects_list"):
                 with self.subTest(server=server, tool=name):
                     self.assertIsNone(self.blocked({"tool_name": server + name, "tool_input": {}}))
 
@@ -347,6 +352,13 @@ class GuardTests(unittest.TestCase):
 
     def test_a_redirection_does_not_end_a_command(self):
         self.assertEqual(guard.segments("a 2>&1 b; c"), [["a", "2", ">&", "1", "b"], ["c"]])
+        self.assertIsNotNone(self.blocked(bash("cat <(git push)")))
+
+    def test_a_monitor_command_is_checked_like_bash(self):
+        command = "while true; do git push; sleep 30; done"
+        self.assertIn("Blocked git push", self.blocked({"tool_name": "Monitor", "tool_input": {"command": command}}))
+        for tool_input in ({"command": "tail -f x.log"}, {"ws": {"url": "wss://example.com"}}):
+            self.assertIsNone(self.blocked({"tool_name": "Monitor", "tool_input": tool_input}))
 
     def test_other_tools_pass(self):
         self.assertIsNone(self.blocked({"tool_name": "mcp__docs__create_page", "tool_input": {}}))
@@ -444,8 +456,9 @@ class GuardTests(unittest.TestCase):
         settings = json.loads((ROOT / ".claude/settings.json").read_text())
         entry = settings["hooks"]["PreToolUse"][0]
         self.assertEqual(set(entry["matcher"].split("|")), guard.EDIT_TOOLS | guard.AGENT_TOOLS
-                         | {"Bash", "Workflow", guard.LINEAR_MCP_MATCHER, guard.GITHUB_MCP_MATCHER})
-        for tool in ("mcp__github-mcp__push_files", "mcp__claude_ai_GitHub__merge_pull_request", "Workflow"):
+                         | guard.COMMAND_TOOLS | {"Workflow", guard.LINEAR_MCP_MATCHER, guard.GITHUB_MCP_MATCHER})
+        for tool in ("mcp__github-mcp__push_files", "mcp__claude_ai_GitHub__merge_pull_request", "Workflow",
+                     "Monitor"):
             self.assertTrue(re.fullmatch(entry["matcher"], tool), tool)
         self.assertIn("python3 -m contract_master.guard", entry["hooks"][0]["command"])
         self.assertFalse((ROOT / ".claude/coordinator-settings.json").exists())
