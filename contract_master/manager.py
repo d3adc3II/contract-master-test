@@ -18,8 +18,12 @@ MATERIAL_FIELDS = ("issue_id", "repo_id", "base_commit", "goal", "allowed_scope"
                    "required_checks")
 
 
+def _material(issue):
+    return {k: issue[k] for k in MATERIAL_FIELDS}
+
+
 def revision_of(issue):
-    return digest({k: issue[k] for k in MATERIAL_FIELDS})
+    return digest(_material(issue))
 
 
 REQUIRED_CAPABILITIES = {"read_files", "edit_files", "execute_commands", "git", "structured_results"}
@@ -40,25 +44,120 @@ class _HeadMoved(ContractError):
         super().__init__("PR head moved; verify the new head")
 
 
+def _check_runner(repo, runner):
+    """Refuse a runner that cannot implement or is not the repository's registered one."""
+    if runner["role"] != "deepseek" or not REQUIRED_CAPABILITIES.issubset(runner["capabilities"]):
+        raise ContractError("Unsupported implementation runner capabilities")
+    if runner["id"] != repo["implementation_runner"]:
+        raise ContractError("Runner is not registered for this repository")
+
+
+def _require_verified(task, commit):
+    """Only a passing verification of this exact commit permits a merge."""
+    verification = task["verification"]
+    if not verification or verification["verdict"] != "pass" or verification["reviewed_commit"] != commit:
+        raise ContractError("Passing independent verification of the output commit required")
+
+
+def _check_verdict(result):
+    """Refuse a verdict that its own evidence and findings contradict."""
+    corrected = any(is_correction(finding) for finding in result["corrections"])
+    passed = all(item["passed"] for item in result["acceptance_evidence"] + result["checks"])
+    if result["verdict"] == "pass":
+        if not passed or corrected:
+            raise ContractError("Passing verdict conflicts with evidence")
+    elif not corrected:
+        if passed and result["corrections"]:
+            raise ContractError("Advisory findings do not need rework")
+        raise ContractError("Rework needs actionable corrections")
+
+
+def _check_completion(task, evidence):
+    """Refuse completion evidence that differs from the task's own verification and merge receipt."""
+    verification, receipt = task["verification"], task.get("merge_receipt")
+    verified = bool(verification) and verification["verdict"] == "pass"
+    if evidence["task_id"] != task["id"] or not verified or evidence["accepted_commit"] != task["output_commit"]:
+        raise ContractError("Current verification and accepted commit required")
+    if not receipt or any(evidence[k] != receipt[k] for k in MERGE_FIELDS):
+        raise ContractError("Independent provider confirmation of Codex review and merge required")
+
+
+def _check_settlement(evidence):
+    """Refuse settlement evidence that is not exactly the record a person must supply."""
+    keys = {"task_id", "pr_url", "state", "actor", "head_sha", "reason"}
+    if (not isinstance(evidence, dict) or set(evidence) != keys
+            or not all(isinstance(v, str) and v for v in evidence.values())):
+        raise ContractError("Settlement evidence needs exactly: " + ", ".join(sorted(keys)))
+    if evidence["state"] not in ("merged", "closed") or not re.fullmatch(r"[0-9a-f]{40}", evidence["head_sha"]):
+        raise ContractError("Settlement evidence needs state merged or closed and a full head commit")
+
+
+def _confirms_settlement(facts, evidence):
+    """True when GitHub shows the PR merged or closed by that person at that head."""
+    if evidence["state"] == "merged":
+        agrees = facts["merged"] and facts["merged_by"] == evidence["actor"]
+    else:
+        agrees = facts["state"] == "closed" and not facts["merged"] and facts["closed_by"] == evidence["actor"]
+    return agrees and facts["head_sha"] == evidence["head_sha"]
+
+
+def _publishable(task):
+    """The output commit and task branch a PR may be opened for."""
+    commit, branch = task["output_commit"], task["branch"] or ""
+    if not commit:
+        raise ContractError("No output commit to open a PR for")
+    if not branch.startswith("task/") or task["issue"]["identifier"].lower() in branch.lower():
+        # An issue ID in the branch name would let Linear auto-link and move the issue.
+        raise ContractError("PR branch must be task/... without the issue identifier")
+    return commit, branch
+
+
+def _reusable_pull(app, branch, commit):
+    """The branch's PR when it is open or already merged at the commit, or None when it has none."""
+    pull = app.reads.pull_for_branch(branch)
+    already_merged = bool(pull) and pull.merged and pull.head_sha == commit
+    if pull and pull.state != "open" and not already_merged:
+        raise ContractError("PR for task branch is closed; escalate instead of reopening")
+    return pull
+
+
+def _pull_body(task):
+    issue = task["issue"]
+    return ("Related to " + issue["identifier"] + "\n\nGoal: " + issue["goal"] + "\n\nAcceptance:\n"
+            + "".join("- " + c + "\n" for c in issue["acceptance_criteria"]) + "\nTask: " + task["id"])
+
 
 class _TaskMergeHooks:
     """Task state for the shared merge routine (merging.run)."""
 
-    def __init__(self, manager, task_id, token, app, number, commit, policy):
-        self.manager, self.task_id, self.token = manager, task_id, token
-        self.app, self.number, self.commit, self.policy = app, number, commit, policy
+    def __init__(self, manager, task, token, app):
+        self.manager, self.token, self.app = manager, token, app
+        self.task_id, self.commit = task["id"], task["output_commit"]
+        self.number, self.base = task["pull_request"]["number"], github_app.base_branch(task["policy"])
+
+    def _check_base(self, pull):
+        if pull.base_ref != self.base:
+            raise ContractError("PR target branch moved; verify again")
 
     def guard(self, pull):
         if pull.head_sha != self.commit:
             self.manager.observe_head(self.task_id, self.token, pull.head_sha)
             raise ContractError("PR head moved after verification; verify the new head")
-        if pull.base_ref != github_app.base_branch(self.policy):
-            raise ContractError("PR target branch moved; verify again")
+        self._check_base(pull)
 
     @contextmanager
     def authorize(self):
+        """Read the task and PR again inside the leased transaction that holds one provider write."""
         with self.manager._provider_write(self.task_id, self.token, "codex_merge", self.commit) as (db, current):
-            self.manager._authorize_merge(db, current, self.app, self.number, self.commit)
+            _require_verified(current, self.commit)
+            pull = self.app.reads.pull(self.number)
+            if pull.head_sha != self.commit:
+                raise _HeadMoved(pull.head_sha)
+            self._check_base(pull)
+            if self.app.reads.reviews(self.number).veto:
+                raise ContractError("A human requested changes; escalate instead of merging")
+            # Provider reads can outlast the lease even though the SQLite lock prevents takeover.
+            self.manager.store.authorize(db)
             yield
 
     def intent(self, step):
@@ -97,64 +196,76 @@ class Manager:
         if not repo:
             self.invalidate_issue(issue["issue_id"], "Project/repository no longer registered")
             return {"queued": False, "reason": "Unregistered project/repository"}
-        material = {k: issue[k] for k in MATERIAL_FIELDS}
-        revision = digest(material)
-        task_id = "task-" + digest([issue["issue_id"], revision])[:24]
+        issue_id, revision = issue["issue_id"], revision_of(issue)
         with self.store.transaction() as db:
-            old = db.execute("SELECT data FROM snapshots WHERE issue=?", (issue["issue_id"],)).fetchone()
+            old = db.execute("SELECT data FROM snapshots WHERE issue=?", (issue_id,)).fetchone()
             if old and json.loads(old[0])["updated_at"] > issue["updated_at"]:
                 return {"queued": False, "reason": "Stale snapshot"}
-            db.execute("INSERT OR REPLACE INTO snapshots VALUES(?,?)", (issue["issue_id"], json.dumps(issue)))
-            self._dependency(db, issue["issue_id"], issue["status"], issue["updated_at"])
-            waiting = []
-            for dep in issue["dependencies"]:
-                row = db.execute("SELECT status FROM dependencies WHERE issue=?", (dep,)).fetchone()
-                if not row or row[0] != "done":
-                    waiting.append(dep)
-            reason = None
-            if issue["status"] != "open":
-                reason = "Issue is closed"
-            elif issue["kind"] != "executable":
-                reason = "Tracking parent"
-            elif waiting:
-                reason = "Blocked dependencies: " + ", ".join(waiting)
-            active = db.execute("SELECT data FROM tasks WHERE issue=? AND active=1", (issue["issue_id"],)).fetchone()
+            db.execute("INSERT OR REPLACE INTO snapshots VALUES(?,?)", (issue_id, json.dumps(issue)))
+            self._dependency(db, issue_id, issue["status"], issue["updated_at"])
+            reason = self._hold_reason(db, issue)
+            active = db.execute("SELECT data FROM tasks WHERE issue=? AND active=1", (issue_id,)).fetchone()
             if active:
-                task = json.loads(active[0])
-                task["blocked"] = reason
-                if task["revision"] == revision:
-                    task["issue"] = issue
-                    task["needs_replan"] = False
-                else:
-                    task["needs_replan"] = True
-                    reason = "Material revision: settle current worker, then replan"
-                if not task.get("followup_of"):
-                    # A delayed draft ack can arrive after the follow-up task already exists.
-                    linkage = followup.link(db, issue["issue_id"])
-                    if linkage:
-                        task["followup_of"] = linkage
-                Store.save(db, task)
-                return {"queued": False, "task_id": task["id"], "reason": reason or "Existing execution"}
-            existing = db.execute("SELECT id FROM tasks WHERE issue=? AND revision=?",
-                                  (issue["issue_id"], revision)).fetchone()
+                return self._refresh_task(db, json.loads(active[0]), issue, reason)
+            existing = db.execute("SELECT id FROM tasks WHERE issue=? AND revision=?", (issue_id, revision)).fetchone()
             if existing:
                 return {"queued": False, "task_id": existing[0], "reason": "Revision already accounted for"}
             if reason:
                 # Closed issues are settled history: record why, but never comment on them.
                 if issue["status"] == "open":
-                    queue_comment(db, "triage:" + digest([material, reason]), issue["identifier"], "TRIAGE: " + reason)
+                    queue_comment(db, "triage:" + digest([_material(issue), reason]), issue["identifier"],
+                                  "TRIAGE: " + reason)
                 return {"queued": False, "reason": reason}
-            task = {"id": task_id, "issue": issue, "revision": revision, "phase": "planning", "plan_revision": 0,
-                    "attempt": 0, "policy": copy.deepcopy(repo), "policy_digest": digest(repo), "context": None,
-                    "output_commit": None, "verification": None, "needs_replan": False, "blocked": None,
-                    "workspace": None, "branch": None}
-            linkage = followup.link(db, issue["issue_id"])
+            return self._create_task(db, issue, repo)
+
+    @staticmethod
+    def _unmet(db, issue):
+        """The issue's dependencies that are not known to be done, in the issue's order."""
+        done = {row["issue"] for row in db.execute("SELECT issue FROM dependencies WHERE status='done'")}
+        return [dep for dep in issue["dependencies"] if dep not in done]
+
+    def _hold_reason(self, db, issue):
+        """Why the issue cannot start now, or None."""
+        if issue["status"] != "open":
+            return "Issue is closed"
+        if issue["kind"] != "executable":
+            return "Tracking parent"
+        waiting = self._unmet(db, issue)
+        return "Blocked dependencies: " + ", ".join(waiting) if waiting else None
+
+    @staticmethod
+    def _link_followup(db, task):
+        """Link a follow-up issue's task to the escalated task it carries on, once."""
+        if not task.get("followup_of"):
+            linkage = followup.link(db, task["issue"]["issue_id"])
             if linkage:
                 task["followup_of"] = linkage
-            db.execute("INSERT INTO tasks VALUES(?,?,?,?,?)",
-                       (task_id, issue["issue_id"], revision, 1, json.dumps(task)))
-            queue_comment(db, task_id + ":triage", issue["identifier"], "TRIAGE: eligible; Claude planning. " + task_id)
-            return {"queued": True, "task_id": task_id}
+
+    def _refresh_task(self, db, task, issue, reason):
+        """Bring the active task up to a newer snapshot; a changed revision only marks it for replanning."""
+        task["blocked"] = reason
+        task["needs_replan"] = task["revision"] != revision_of(issue)
+        if task["needs_replan"]:
+            reason = "Material revision: settle current worker, then replan"
+        else:
+            task["issue"] = issue
+        # A delayed draft ack can arrive after the follow-up task already exists.
+        self._link_followup(db, task)
+        Store.save(db, task)
+        return {"queued": False, "task_id": task["id"], "reason": reason or "Existing execution"}
+
+    def _create_task(self, db, issue, repo):
+        """Create the task of a new revision, ready for planning."""
+        issue_id, revision = issue["issue_id"], revision_of(issue)
+        task_id = "task-" + digest([issue_id, revision])[:24]
+        task = {"id": task_id, "issue": issue, "revision": revision, "phase": "planning", "plan_revision": 0,
+                "attempt": 0, "policy": copy.deepcopy(repo), "policy_digest": digest(repo), "context": None,
+                "output_commit": None, "verification": None, "needs_replan": False, "blocked": None,
+                "workspace": None, "branch": None}
+        self._link_followup(db, task)
+        db.execute("INSERT INTO tasks VALUES(?,?,?,?,?)", (task_id, issue_id, revision, 1, json.dumps(task)))
+        queue_comment(db, task_id + ":triage", issue["identifier"], "TRIAGE: eligible; Claude planning. " + task_id)
+        return {"queued": True, "task_id": task_id}
 
     @staticmethod
     def _dependency(db, issue_id, status, updated_at):
@@ -189,15 +300,15 @@ class Manager:
         with self.store.transaction() as db:
             task = Store.task(db, task_id)
             current = db.execute("SELECT * FROM ownership WHERE task=?", (task_id,)).fetchone()
+            same = bool(current) and (current["owner"], current["workspace"]) == (owner, workspace)
             if task["phase"] in phases.SETTLED:
                 # The same owner may recover the token of a done follow-up whose PR closure is pending.
-                if (current and current["owner"] == owner and current["workspace"] == workspace
-                        and followup.closure_pending(db, task)):
+                if same and followup.closure_pending(db, task):
                     return current["token"]
                 raise ContractError("Task is settled")
+            if same:
+                return current["token"]
             if current:
-                if current["owner"] == owner and current["workspace"] == workspace:
-                    return current["token"]
                 raise ContractError("Existing owner must be recovered; never steal on timeout")
             token = str(uuid.uuid4())
             try:
@@ -215,12 +326,10 @@ class Manager:
         task = Store.task(db, task_id)
         phases.check(operation, task["phase"])
         if not allow_blocked:
-            for dep in task["issue"]["dependencies"]:
-                status = db.execute("SELECT status FROM dependencies WHERE issue=?", (dep,)).fetchone()
-                if not status or status[0] != "done":
-                    raise ContractError("Dependency no longer permits execution")
-        if not allow_blocked and (task["needs_replan"] or task["blocked"]):
-            raise ContractError("Task is blocked or requires replanning")
+            if self._unmet(db, task["issue"]):
+                raise ContractError("Dependency no longer permits execution")
+            if task["needs_replan"] or task["blocked"]:
+                raise ContractError("Task is blocked or requires replanning")
         return task
 
     def pin_context(self, task_id, token, reference):
@@ -270,12 +379,8 @@ class Manager:
         with self.store.transaction() as db:
             task = self._owned(db, task_id, token, "prepare_dispatch")
             repo = task["policy"]
-            if runner["role"] != "deepseek" or not REQUIRED_CAPABILITIES.issubset(runner["capabilities"]):
-                raise ContractError("Unsupported implementation runner capabilities")
-            if runner["id"] != repo["implementation_runner"]:
-                raise ContractError("Runner is not registered for this repository")
-            gates_open = (self.registry["automation_enabled"] and runner["enabled"] and runner["mode"] == "live"
-                          and repo["merge_gate_audited"] and bool(repo.get("merge_identity")))
+            _check_runner(repo, runner)
+            gates_open = self._live_gates_open(repo, runner)  # read for a simulation too: a broken registry stops it
             if live and not gates_open:
                 raise ContractError("Live activation gates are not satisfied")
             context.load(task["context"], repo["required_context"])
@@ -292,6 +397,10 @@ class Manager:
             task["dispatch_request_id"] = str(uuid.uuid4())
             Store.save(db, task)
             return self.envelope(task)
+
+    def _live_gates_open(self, repo, runner):
+        return (self.registry["automation_enabled"] and runner["enabled"] and runner["mode"] == "live"
+                and repo["merge_gate_audited"] and bool(repo.get("merge_identity")))
 
     @staticmethod
     def _replaceable_simulation(task, live):
@@ -365,6 +474,13 @@ class Manager:
             if recorded_blocking.get(text, 0) < count:
                 raise ContractError("A recorded verdict cannot lower a blocking finding")
 
+    def _check_verifier_output(self, result, verifier_output):
+        """The recorded result must be the verifier's own, for the same task, commit, plan and context."""
+        for field in ("task_id", "reviewed_commit", "plan_revision", "context_digest"):
+            if verifier_output[field] != result[field]:
+                raise ContractError("Verifier output is for a different verification")
+        self._same_findings(result["corrections"], verifier_output["corrections"])
+
     def verify(self, task_id, token, result, verifier_output=None):
         validate("verification-result", result)
         if verifier_output is not None:
@@ -375,25 +491,12 @@ class Manager:
             if result["reviewed_commit"] != task["output_commit"]:
                 raise ContractError("Verification commit is stale")
             self._checks(task, result["checks"], result["reviewed_commit"], require_pass=False)
-            evidence = result["acceptance_evidence"]
-            criteria = [e["criterion"] for e in evidence]
+            criteria = [e["criterion"] for e in result["acceptance_evidence"]]
             if len(criteria) != len(set(criteria)) or set(criteria) != set(task["issue"]["acceptance_criteria"]):
                 raise ContractError("Every acceptance criterion needs independent evidence")
             if verifier_output is not None:
-                for field in ("task_id", "reviewed_commit", "plan_revision", "context_digest"):
-                    if verifier_output[field] != result[field]:
-                        raise ContractError("Verifier output is for a different verification")
-                self._same_findings(result["corrections"], verifier_output["corrections"])
-            corrections = [finding for finding in result["corrections"] if is_correction(finding)]
-            advisory = [finding for finding in result["corrections"] if not is_correction(finding)]
-            passed = all(e["passed"] for e in evidence) and all(c["passed"] for c in result["checks"])
-            if result["verdict"] == "pass":
-                if not passed or corrections:
-                    raise ContractError("Passing verdict conflicts with evidence")
-            elif not corrections:
-                if passed and advisory:
-                    raise ContractError("Advisory findings do not need rework")
-                raise ContractError("Rework needs actionable corrections")
+                self._check_verifier_output(result, verifier_output)
+            _check_verdict(result)
             task["verification"] = result
             if result["verdict"] == "pass":
                 phases.advance(task, "awaiting_review")
@@ -417,25 +520,17 @@ class Manager:
         """Push the output commit to the task branch and open (or reuse) its PR as the PR-opening App."""
         with self.store.transaction() as db:
             task = self._owned(db, task_id, token, "open_pr")
-        commit, branch, issue = task["output_commit"], task["branch"] or "", task["issue"]
-        if not commit:
-            raise ContractError("No output commit to open a PR for")
-        if not branch.startswith("task/") or issue["identifier"].lower() in branch.lower():
-            # An issue ID in the branch name would let Linear auto-link and move the issue.
-            raise ContractError("PR branch must be task/... without the issue identifier")
-        pull = app.reads.pull_for_branch(branch)
-        already_merged = bool(pull) and pull.merged and pull.head_sha == commit
-        if pull and pull.state != "open" and not already_merged:
-            raise ContractError("PR for task branch is closed; escalate instead of reopening")
+        commit, branch = _publishable(task)
+        pull = _reusable_pull(app, branch, commit)
         if not pull or pull.head_sha != commit:
             with self._provider_write(task_id, token, "open_pr", commit):
                 app.push(task["workspace"], commit, branch)
-        number = pull.number if pull else None
-        if not pull:
-            body = ("Related to " + issue["identifier"] + "\n\nGoal: " + issue["goal"] + "\n\nAcceptance:\n"
-                    + "".join("- " + c + "\n" for c in issue["acceptance_criteria"]) + "\nTask: " + task_id)
+        if pull:
+            number = pull.number
+        else:
             with self._provider_write(task_id, token, "open_pr", commit):
-                number = app.open_pull(branch, github_app.base_branch(task["policy"]), issue["goal"], body)["number"]
+                number = app.open_pull(branch, github_app.base_branch(task["policy"]), task["issue"]["goal"],
+                                       _pull_body(task))["number"]
         pull = app.reads.pull(number)
         if pull.head_sha != commit:
             raise ContractError("PR head differs from output commit")
@@ -472,20 +567,6 @@ class Manager:
             self.observe_head(task_id, token, exc.commit)
             raise ContractError(str(exc)) from None
 
-    def _authorize_merge(self, db, task, app, number, commit):
-        verification = task["verification"]
-        if not verification or verification["verdict"] != "pass" or verification["reviewed_commit"] != commit:
-            raise ContractError("Passing independent verification of the output commit required")
-        pull = app.reads.pull(number)
-        if pull.head_sha != commit:
-            raise _HeadMoved(pull.head_sha)
-        if pull.base_ref != github_app.base_branch(task["policy"]):
-            raise ContractError("PR target branch moved; verify again")
-        if app.reads.reviews(number).veto:
-            raise ContractError("A human requested changes; escalate instead of merging")
-        # Provider reads can outlast the lease even though the SQLite lock prevents takeover.
-        self.store.authorize(db)
-
     def codex_merge(self, task_id, token, app, get, clock=time.monotonic, sleep=time.sleep):
         """Codex checks, approves and merges the exact verified commit, then the read-only gate confirms it.
 
@@ -496,13 +577,12 @@ class Manager:
             task = self._owned(db, task_id, token, "codex_merge")
         verification, pull_request = task["verification"], task.get("pull_request")
         commit = task["output_commit"]
-        if not verification or verification["verdict"] != "pass" or verification["reviewed_commit"] != commit:
-            raise ContractError("Passing independent verification of the output commit required")
+        _require_verified(task, commit)
         if not pull_request:
             raise ContractError("Open the PR before merging")
         author = verification["author"]
         summary = author.capitalize() + " verified " + commit + " for " + task_id + ". " + verification["diff_evidence"]
-        hooks = _TaskMergeHooks(self, task_id, token, app, pull_request["number"], commit, task["policy"])
+        hooks = _TaskMergeHooks(self, task, token, app)
         result = merging.run(app, github.RepoReads(task["policy"]["url"], get), hooks, number=pull_request["number"],
                              head=commit, identity=task["policy"].get("merge_identity"), author=author,
                              summary=summary, clock=clock, sleep=sleep)
@@ -536,15 +616,9 @@ class Manager:
         with self.store.transaction() as db:
             task = self._owned(db, task_id, token, "complete")
             followup.require_ancestry(task, ancestry)
-            verification = task["verification"]
-            verified = bool(verification) and verification["verdict"] == "pass"
-            if evidence["task_id"] != task_id or not verified or evidence["accepted_commit"] != task["output_commit"]:
-                raise ContractError("Current verification and accepted commit required")
-            receipt = task.get("merge_receipt")
-            if not receipt or any(evidence[k] != receipt[k] for k in MERGE_FIELDS):
-                raise ContractError("Independent provider confirmation of Codex review and merge required")
+            _check_completion(task, evidence)
             reused = evidence_checks.merged_checks(evidence, task["issue"]["required_checks"],
-                                                   verification["checks"], trees)
+                                                   task["verification"]["checks"], trees)
             completion = dict(evidence, checks_reused=reused) if reused else evidence
             task.update(completion=completion)
             phases.advance(task, "done")
@@ -622,21 +696,12 @@ class Manager:
 
     def settle_external(self, task_id, token, evidence, get):
         """Settle a task whose work a person merged or closed outside the manager, never as Done."""
-        keys = {"task_id", "pr_url", "state", "actor", "head_sha", "reason"}
-        if (not isinstance(evidence, dict) or set(evidence) != keys
-                or not all(isinstance(v, str) and v for v in evidence.values())):
-            raise ContractError("Settlement evidence needs exactly: " + ", ".join(sorted(keys)))
-        if evidence["state"] not in ("merged", "closed") or not re.fullmatch(r"[0-9a-f]{40}", evidence["head_sha"]):
-            raise ContractError("Settlement evidence needs state merged or closed and a full head commit")
+        _check_settlement(evidence)
         with self.store.transaction(write=False) as db:
             task = self._settleable(db, task_id, token, evidence)
         reads = github.RepoReads(task["policy"]["url"], get)
         facts = reads.pull_facts(github.pr_number(reads.url, evidence["pr_url"]))
-        if evidence["state"] == "merged":
-            agrees = facts["merged"] and facts["merged_by"] == evidence["actor"]
-        else:
-            agrees = facts["state"] == "closed" and not facts["merged"] and facts["closed_by"] == evidence["actor"]
-        if not agrees or facts["head_sha"] != evidence["head_sha"]:
+        if not _confirms_settlement(facts, evidence):
             raise ContractError("GitHub does not confirm the settlement evidence")
         record = {"evidence": evidence, "github": facts}
         with self.store.transaction() as db:
