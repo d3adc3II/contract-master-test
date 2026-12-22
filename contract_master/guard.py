@@ -8,9 +8,12 @@ Claude automation's extra arguments, so the lease is how a hook knows a turn is 
 An unreadable manager database counts as no turn: `turn-start` would fail on it too.
 
 Reads one Claude Code hook event on stdin. Exit 2 blocks the tool call and the stderr reason
-goes back to Claude. During a turn it fails closed on input it cannot read. It is a guard rail
-for an honest agent, not a sandbox: it checks plain commands. Linear writes in a turn go only
-through the manager outbox, so Linear write tools and `orca linear` write commands are refused.
+goes back to Claude. During a turn it fails closed on input it cannot read, and on a call whose
+check fails. It is a guard rail for an honest agent, not a sandbox: it checks plain commands,
+also inside `if`, `for`, `{ }` and `bash -c`, but not in `eval`, backticks, a `"$( )"` in quotes,
+shell functions, `sudo`, `xargs` or script files.
+Linear writes in a turn go only through the manager outbox, so Linear write tools and
+`orca linear` write commands are refused; of the GitHub MCP tools only reads pass.
 """
 import json
 import os
@@ -27,9 +30,15 @@ DATABASE = ROOT / ".state/manager.sqlite3"
 DATABASE_ENV = "CONTRACT_MASTER_GUARD_DATABASE"
 EDIT_TOOLS = {"Edit", "MultiEdit", "Write", "NotebookEdit"}
 AGENT_TOOLS = {"Agent", "Task"}
+COMMAND_TOOLS = {"Bash", "Monitor"}
 READ_ONLY_AGENTS = {"Explore", "Plan", "claude-code-guide", "web-fetch"}
-SEPARATORS = {"&&", "||", ";", "|", "&", "|&", "(", ")"}
+OPERATORS = "();<>|&\n"  # the characters of shell operators; the lexer joins neighbours, as in `);`
+# A `#` at the start of a word begins a comment. Quoted and escaped text is kept, with a `#` right after it.
+# After `)` a `#` may continue a word, as in `$(date)#1`, so it stays: too much is checked, not too little.
+COMMENT_RE = re.compile(r"""(?P<kept>'[^']*'|"(?:\\.|[^"\\])*"|\\\n|\\.\#*)|(?:^|(?<=[\s(;<>|&]))\#[^\n]*""", re.DOTALL)
+GUARDED_WORDS = ("worker-start", "git", "gh ", "linear", "sqlite", "codex ", "agy ", "--agent", "--provider")
 GIT_OPTIONS_WITH_VALUE = {"-C", "-c", "--git-dir", "--work-tree", "--namespace"}
+GH_OPTIONS_WITH_VALUE = {"-R", "--repo", "--hostname"}
 LINEAR_MCP_MATCHER = "mcp__.*[Ll][Ii][Nn][Ee][Aa][Rr].*"
 # Older Linear MCP servers name reads `get_issue`; current ones use the exact names below. Any
 # other name is refused as a write, so a new read tool stays blocked until it is added here.
@@ -48,7 +57,12 @@ RetrieveEntities SearchDocumentation SearchEntities ViewImage
 """.split())
 HELP_OPTIONS = {"--help", "-h"}
 LINEAR_READ_COMMANDS = {"issue", "list-issues", "list", "search", "team", "project"} | HELP_OPTIONS
-LINEAR_VALUE_OPTIONS = {"--workspace", "--environment", "--pairing-code"}
+ORCA_VALUE_OPTIONS = {"--workspace", "--environment", "--pairing-code"}
+GITHUB_MCP_MATCHER = "mcp__.*[Gg][Ii][Tt][Hh][Uu][Bb].*"
+GITHUB_READ_PREFIXES = ("get_", "list_", "search_")
+# By exact name, from the server's documentation on 2026-12-23: `mark_all_notifications_read` is a write.
+GITHUB_READ_TOOLS = {"actions_get", "actions_list", "custom_properties_read", "issue_read", "projects_get",
+                     "projects_list", "pull_request_read", "repository_ruleset_read"}
 ORCA_ENV_RE = re.compile(r"^\$\{?ORCA(?:_CLI_COMMAND)?(?::-[^}]*)?\}?$")
 WRAPPER_VALUE_OPTIONS = {
     "env": {"-u", "--unset", "-C", "--chdir", "--argv0"},
@@ -65,10 +79,15 @@ RAW_VERIFIER = ("Blocked a raw verifier run: verify only through the wrappers, "
                 "`python3 -m contract_master antigravity-verify CHECKOUT PROMPT SCHEMA OUTPUT`, and "
                 "`codex-verify` with the same arguments when Antigravity defers. They fix the model, "
                 "the sandbox and the structured output.")
-WRAPPERS = set(WRAPPER_VALUE_OPTIONS) | {"command", "nohup", "setsid"}
+# Words that open a shell block or condition; a command follows them directly.
+SHELL_KEYWORDS = {"if", "then", "elif", "else", "while", "until", "do", "{", "!", "time"}
+WRAPPERS = set(WRAPPER_VALUE_OPTIONS) | {"command", "nohup", "setsid"} | SHELL_KEYWORDS
+SHELLS = {"bash", "sh", "zsh", "dash"}
 RAW_DATABASE = ("Blocked raw access to the manager database: it bypasses the manager's fenced transactions. "
                 "Use the read-only commands `tasks`, `show TASK`, `outbox-list`, `review-list` or `review-show KEY`.")
 LINEAR_WRITE = "Blocked a Linear write: coordinator turns write Linear only through the manager outbox (flush-one)."
+GITHUB_WRITE = ("Blocked a GitHub MCP tool that is not a known read: the manager pushes and opens PRs, and only the "
+                "Codex App merges, through codex-merge or review-merge.")
 HANDOFF = ("Coordinator turns hand implementation and testing to DeepSeek through Orca, "
            "verification to Antigravity (antigravity-verify, or codex-verify when it defers) "
            "and merge to the Codex App; "
@@ -129,9 +148,14 @@ def check(event, root=ROOT):
     if (tool or "").startswith("mcp__") and "linear" in tool.lower():
         name = tool.rsplit("__", 1)[-1]
         return None if name in LINEAR_READ_TOOLS or name.startswith(LINEAR_READ_PREFIXES) else LINEAR_WRITE
+    if (tool or "").startswith("mcp__") and "github" in tool.lower():
+        name = tool.rsplit("__", 1)[-1]
+        return None if name in GITHUB_READ_TOOLS or name.startswith(GITHUB_READ_PREFIXES) else GITHUB_WRITE
+    if tool == "Workflow":
+        return "Blocked a Workflow: its script can start subagents that are not read-only. " + HANDOFF
     if tool in EDIT_TOOLS:
         return _check_edit(tool_input.get("file_path") or tool_input.get("notebook_path"), event.get("cwd"))
-    if tool == "Bash":
+    if tool in COMMAND_TOOLS:
         return _check_command(tool_input.get("command") or "", root)
     return None
 
@@ -159,12 +183,15 @@ def _check_edit(path, cwd):
 def segments(command):
     """Split a shell command into simple commands (lists of words). Raises ValueError if unparsable."""
     # Lex the whole command so quote state carries across lines; an unquoted newline ends a command.
-    lexer = shlex.shlex(command.replace("\\\n", " "), posix=True, punctuation_chars="();<>|&\n")
+    # shlex would drop a comment together with its newline, and start one inside a word such as `a#b`.
+    command = COMMENT_RE.sub(lambda match: match.group("kept") or "", command)
+    lexer = shlex.shlex(command.replace("\\\n", " "), posix=True, punctuation_chars=OPERATORS)
+    lexer.commenters = ""
     lexer.whitespace = " \t\r"
     lexer.whitespace_split = True
     result, current = [], []
     for token in lexer:
-        if token in SEPARATORS or (token and set(token) <= set("();<>|&\n") and "\n" in token):
+        if _ends_command(token):
             if current:
                 result.append(current)
             current = []
@@ -175,11 +202,19 @@ def segments(command):
     return result
 
 
+def _ends_command(token):
+    """True for an operator between commands; a redirection such as `>&` stays inside its command."""
+    characters = set(token)
+    if not token or not characters <= set(OPERATORS):
+        return False
+    return not characters & set("<>") or bool(characters & set("();\n"))
+
+
 def _check_command(command, root):
     try:
         parts = segments(command)
     except ValueError:
-        if any(word in command for word in ("worker-start", "git", "gh ", "linear", "sqlite")):
+        if any(word in command for word in GUARDED_WORDS):
             return "Blocked a command the coordinator guard cannot parse. Rewrite it as plain commands."
         return None
     for words in parts:
@@ -202,12 +237,18 @@ def _check_words(words, root):
         after = _skip_options(rest, GIT_OPTIONS_WITH_VALUE)
         if after and after[0] in ("commit", "push"):
             return "Blocked git " + after[0] + ". " + HANDOFF
-    if program == "gh" and rest[:2] == ["pr", "merge"]:
-        return "Blocked gh pr merge: only the Codex App merges, through codex-merge or review-merge."
+    if program in SHELLS:
+        reason = _check_command(_shell_script(rest), root)
+        if reason:
+            return reason
+    if program == "gh":
+        after = _skip_options(rest, GH_OPTIONS_WITH_VALUE)
+        if after[:1] == ["pr"] and _skip_options(after[1:], GH_OPTIONS_WITH_VALUE)[:1] == ["merge"]:
+            return "Blocked gh pr merge: only the Codex App merges, through codex-merge or review-merge."
     if _is_orca(words[0]):
         # Global options may precede the group, so find it; an unknown word after it fails closed.
         if "linear" in rest:
-            after = _skip_options(rest[rest.index("linear") + 1:], LINEAR_VALUE_OPTIONS, HELP_OPTIONS)
+            after = _skip_options(rest[rest.index("linear") + 1:], ORCA_VALUE_OPTIONS, HELP_OPTIONS)
             if after and after[0] not in LINEAR_READ_COMMANDS:
                 return LINEAR_WRITE
     for name in ("--agent", "--provider"):
@@ -246,8 +287,16 @@ def _skip_options(words, with_value, stop=()):
     return words[index:]
 
 
+def _shell_script(words):
+    """The script that `bash -c SCRIPT` runs, or an empty one."""
+    for index, word in enumerate(words):
+        if re.fullmatch(r"-[A-Za-z]*c[A-Za-z]*", word):
+            return "".join(_skip_options(words[index + 1:], {"-o", "-O"})[:1])
+    return ""
+
+
 def _unwrap(words):
-    """The simple command without its environment assignments and wrappers (`env`, `timeout`, ...)."""
+    """The simple command without its environment assignments, wrappers (`env`, `timeout`) and shell keywords."""
     rest = list(words)
     while rest:
         while rest and _is_env_assignment(rest[0]):
@@ -269,7 +318,7 @@ def _strip_wrapper(name, args):
         if name == "command" and arg in ("-v", "-V"):
             return []
         if arg == "--":
-            index += 1
+            index += 1 + (name == "timeout")  # the duration
             break
         if name == "env" and _is_env_assignment(arg):
             index += 1
@@ -290,6 +339,10 @@ def _strip_wrapper(name, args):
 
 def _is_worker_start(words):
     """True for an Orca `orchestration worker-start` launch, not a search term or echoed text."""
+    if _is_orca(words[0]):
+        after = _skip_options(words[1:], ORCA_VALUE_OPTIONS)
+        if after[:1] == ["orchestration"] and "worker-start" in after:  # its options may come first
+            return True
     return any(first == "orchestration" and second == "worker-start" for first, second in zip(words, words[1:]))
 
 
@@ -326,7 +379,10 @@ def main(stdin=None, stderr=None, database=None):
     except ValueError:
         print("Blocked: the coordinator guard could not read the hook event.", file=stderr)
         return 2
-    reason = check(event) if isinstance(event, dict) else "Blocked: the hook event is not an object."
+    try:
+        reason = check(event) if isinstance(event, dict) else "Blocked: the hook event is not an object."
+    except Exception as error:  # any other exit code than 2 would let the call run
+        reason = "Blocked: the coordinator guard could not check this call (" + repr(error)[:200] + "). Simplify it."
     if reason:
         print(reason, file=stderr)
         return 2

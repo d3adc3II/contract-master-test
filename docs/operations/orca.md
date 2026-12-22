@@ -101,8 +101,9 @@ Each finished run leaves its Claude terminal open; close old ones when convenien
 
 Claude plans and decides; it does not implement, commit or merge. The shared
 `.claude/settings.json` runs `python3 -m contract_master.guard` before every
-Edit/MultiEdit/Write/NotebookEdit/Bash/Agent call in every Claude session in this
-checkout. The guard acts only while a coordinator turn holds a live turn lease in
+Edit/MultiEdit/Write/NotebookEdit/Bash/Monitor/Agent/Task/Workflow call, and every call to a Linear
+or GitHub MCP server, in every Claude session in this checkout.
+The guard acts only while a coordinator turn holds a live turn lease in
 `.state/manager.sqlite3` (from `turn-start` to `turn-end`, or until a crashed turn's
 lease expires); otherwise every call passes. A missing or unreadable database counts as
 no turn, since `turn-start` would fail on it too. Orca does not let a Claude automation
@@ -111,7 +112,10 @@ so the lease, not a launch flag, marks a turn, and the automation needs no chang
 During a turn the guard (exit 2 blocks the call and tells Claude why):
 
 - allows file writes only under the temp directory (spec, body and report files);
-- allows only read-only subagents (`Explore`, `Plan`, `claude-code-guide`, `web-fetch`);
+- allows only read-only subagents (`Explore`, `Plan`, `claude-code-guide`, `web-fetch`), and
+  no Workflow, whose script can start any subagent;
+- allows only the read tools of a GitHub MCP server (`get_*`, `list_*`, `search_*` and the names in
+  `GITHUB_READ_TOOLS`);
 - blocks `git commit`, `git push` and `gh pr merge` (the manager's `open-pr` and
   `codex-merge` do their own pushes and merges and are not affected);
 - blocks `--agent claude…`/`--provider claude…`, so no work goes to another Claude;
@@ -120,7 +124,12 @@ During a turn the guard (exit 2 blocks the call and tells Claude why):
   registry cannot be read;
 - blocks `sqlite3` and any other program that names `.state/manager.sqlite3`, except
   the manager CLI itself; read state with `tasks`, `show`, `outbox-list`,
-  `review-list --summary` and `review-show`.
+  `review-list --summary` and `review-show`;
+- blocks a call whose check fails with an error.
+
+It also looks inside `if`, `for`, `{ }` and `bash -c`, and past options such as `gh -R <repo>`.
+It does not look into `eval`, backticks, a `$( )` inside double quotes, shell functions, `sudo`,
+`xargs`, script files or `gh api`: it is a guard rail for an honest agent, not a sandbox.
 
 A refused `worker-start` never reached Orca: no Dispatch exists, so fix the flags and
 start once. A manual coordinator turn is guarded the same way once it runs

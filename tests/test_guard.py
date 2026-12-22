@@ -1,6 +1,7 @@
 import io
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -91,6 +92,53 @@ class GuardTests(unittest.TestCase):
                         "python3 -m contract_master codex-merge T tok"):
             self.assertIsNone(self.blocked(bash(command)), command)
 
+    def test_gh_options_do_not_hide_a_merge(self):
+        for command in ("gh -R a/b pr merge 5", "gh pr -R a/b merge 5", "gh --repo a/b pr merge 5 --squash",
+                        "gh --repo=a/b pr merge 5", "gh pr --repo a/b merge", "GH_HOST=x gh -R a/b pr -R a/b merge 5"):
+            self.assertIn("only the Codex App merges", self.blocked(bash(command)) or "", command)
+        for command in ("gh -R a/b pr view 5", "gh pr -R a/b checks 5", "gh -R merge pr view 5", "gh pr", "gh -R",
+                        "gh pr list --search merge", "gh pr view merge"):
+            self.assertIsNone(self.blocked(bash(command)), command)
+
+    def test_a_shell_block_does_not_hide_a_command(self):
+        for command in ("if true; then git push; fi", "if git push; then echo x; fi",
+                        "while ! git push; do sleep 1; done",
+                        "for i in 1 2; do git push; done", "for i in 1 2\ndo\n  git push\ndone",
+                        "if a; then b; elif git push; then c; else d; fi", "if a; then b; else git push; fi",
+                        "until git push; do sleep 1; done", "{ git push; }", "! git push", "time -p git push",
+                        "(cd x);git push", "(cd x)&&git push", "(cd x) && (git push)", "f() { git push; }",
+                        "case x in a) git push;; esac", "case x in a) b;; c) git push;; esac",
+                        "bash -c 'git push'", "sh -ec 'cd x && git push'", "/bin/bash -o pipefail -lc 'git push' name",
+                        "bash -c 'if a; then git push; fi'", "timeout 60 bash -c \"sh -c 'git push'\"",
+                        "zsh -c -e 'git push'", "for x in 1; do A=1 timeout 5 git push; done"):
+            self.assertIn("Blocked git push", self.blocked(bash(command)) or "", command)
+        self.assertIn("cannot parse", self.blocked(bash("bash -c \"git push 'x\"")))
+        self.assertIn("raw verifier", self.blocked(bash("for i in 1; do agy models; done")))
+        for command in ("if git status; then echo git push; fi", "for f in git push; do echo $f; done",
+                        "bash -c 'git log'",
+                        "bash -c", "bash", "bash scripts/x.sh", "bash -n scripts/x.sh",
+                        "while read -r x; do echo $x; done",
+                        "{ echo a; }", "time git status", "if", "! grep push x", "echo done git push",
+                        "git log > a 2>&1; (cd x); git status"):
+            self.assertIsNone(self.blocked(bash(command)), command)
+
+    def test_a_comment_hides_only_itself(self):
+        for command in ("git status # check\ngit push", "# it's time\ngit push", "curl x/a#b && git push",
+                        "echo '#' ; git push", "echo \\# ; git push", "ls # a \\\ngit push", "echo $# && git push",
+                        "echo $(date)#1 && git push", "echo \\;#; git push", "echo a\\ #b && git push",
+                        "echo a \\\n# it's\ngit push", "(ls) # a\ngit push",
+                        "bash -c 'ls # a\ngit push'"):
+            self.assertIn("Blocked git push", self.blocked(bash(command)) or "", command)
+        for command in ("git status # git push", "git status # it's fine; git push", "#git push", "ls;#git push",
+                        "echo 'a # b' # git push"):
+            self.assertIsNone(self.blocked(bash(command)), command)
+        self.assertEqual(guard.segments("a b#c '#d' \"e # f\" # g"), [["a", "b#c", "#d", "e # f"]])
+
+    def test_a_shell_script_file_keeps_the_other_rules(self):
+        self.assertIn("--agent claude", self.blocked(bash("bash start.sh --agent claude")))
+        self.assertIn("--agent claude", self.blocked(bash("bash -c 'echo a' --agent claude")))
+        self.assertIn("raw access", self.blocked(bash("bash read.sh .state/manager.sqlite3")))
+
     def test_refusals_name_antigravity_for_verification_and_the_codex_app_for_merge(self):
         commit = self.blocked(bash("git commit -m x"))
         self.assertIn("verification to Antigravity", commit)
@@ -149,6 +197,17 @@ class GuardTests(unittest.TestCase):
                 (self.root / "config/deepseek.json").write_text(json.dumps({**runner, **change}))
                 self.assertIn("(none enabled)", self.blocked(bash(command)))
 
+    def test_orca_options_do_not_hide_a_worker_start(self):
+        for command in ("orca orchestration --json worker-start --on local --agent codex",
+                        "orca --json orchestration worker-start --agent codex",
+                        "orca --environment x orchestration --environment y worker-start --agent codex",
+                        "$ORCA orchestration --pairing-code c worker-start --agent codex",
+                        "orca orchestration --on local worker-start --agent codex"):
+            self.assertIn("registered DeepSeek runner", self.blocked(bash(command)) or "", command)
+        for command in ("orca orchestration --json worker-start --on rh1-d3 --agent opencode2",
+                        "orca orchestration --json worker-list", "orca orchestration", "orca --json"):
+            self.assertIsNone(self.blocked(bash(command)), command)
+
     def test_worker_start_as_an_argument_is_not_a_launch(self):
         for command in ("rg worker-start docs/operations/orca.md", "echo worker-start",
                         "grep -n 'orchestration worker-start' docs/operations/orca.md",
@@ -180,7 +239,9 @@ class GuardTests(unittest.TestCase):
         (self.root / "config/registry.json").write_text("{")
         self.assertIn("registry", self.blocked(bash("orca orchestration worker-start --on rh1-d3 --agent opencode2")))
         self.assertIsNotNone(self.blocked(bash("orca orchestration worker-start --spec 'unterminated")))
-        for command in ("git push 'unterminated", "gh pr merge 5 'unterminated", "sqlite3 'unterminated"):
+        for command in ("git push 'unterminated", "gh pr merge 5 'unterminated", "sqlite3 'unterminated",
+                        "codex exec 'unterminated", "agy --print 'unterminated", "orca x --agent 'claude",
+                        "orca x --provider 'claude"):
             self.assertIn("cannot parse", self.blocked(bash(command)) or "", command)
         self.assertIsNone(self.blocked(bash("echo 'unterminated")))
         self.assertIsNotNone(self.blocked(bash("orca linear save-issue --title 'unterminated")))
@@ -218,6 +279,19 @@ class GuardTests(unittest.TestCase):
                      "GetOrCreateIssue", "GetAndDeleteIssue", "ListAndArchive", "ReadAndMarkInbox"):
             with self.subTest(tool=name):
                 self.assertIsNotNone(self.blocked({"tool_name": "mcp__linear__" + name, "tool_input": {}}))
+
+    def test_github_mcp_tools_only_read(self):
+        for server in ("mcp__github__", "mcp__github-mcp__", "mcp__claude_ai_GitHub__"):
+            for name in ("merge_pull_request", "push_files", "create_or_update_file", "delete_file",
+                         "create_pull_request",
+                         "update_pull_request_branch", "pull_request_review_write", "issue_write", "get", "",
+                         "mergePullRequest", "mark_all_notifications_read", "actions_run_trigger", "projects_write"):
+                with self.subTest(server=server, tool=name):
+                    self.assertIn("GitHub", self.blocked({"tool_name": server + name, "tool_input": {}}) or "")
+            for name in ("get_file_contents", "list_commits", "search_code", "pull_request_read", "issue_read",
+                         "actions_get", "projects_list"):
+                with self.subTest(server=server, tool=name):
+                    self.assertIsNone(self.blocked({"tool_name": server + name, "tool_input": {}}))
 
     def test_orca_linear_writes_are_blocked(self):
         for command in ("orca linear save-issue --title x", "orca-ide linear label remove T-1 x",
@@ -269,7 +343,8 @@ class GuardTests(unittest.TestCase):
 
     def test_a_wrapper_is_looked_through_only_when_it_runs_something(self):
         for command in ("env -S 'git push'", "env -i A=1 git push", "nice -n5 git push", "command git push",
-                        "timeout -k 5 60 nohup git push", "exec -a x git push", "nohup -- git push"):
+                        "timeout -k 5 60 nohup git push", "exec -a x git push", "nohup -- git push",
+                        "timeout -- 5 git push"):
             self.assertIn("Blocked git push", self.blocked(bash(command)) or "", command)
         for command in ("env", "env A=1", "env -u", "env -S", "A=1", "timeout 5", "nohup",
                         "command -v agy", "command -V agy"):
@@ -277,6 +352,13 @@ class GuardTests(unittest.TestCase):
 
     def test_a_redirection_does_not_end_a_command(self):
         self.assertEqual(guard.segments("a 2>&1 b; c"), [["a", "2", ">&", "1", "b"], ["c"]])
+        self.assertIsNotNone(self.blocked(bash("cat <(git push)")))
+
+    def test_a_monitor_command_is_checked_like_bash(self):
+        command = "while true; do git push; sleep 30; done"
+        self.assertIn("Blocked git push", self.blocked({"tool_name": "Monitor", "tool_input": {"command": command}}))
+        for tool_input in ({"command": "tail -f x.log"}, {"ws": {"url": "wss://example.com"}}):
+            self.assertIsNone(self.blocked({"tool_name": "Monitor", "tool_input": tool_input}))
 
     def test_other_tools_pass(self):
         self.assertIsNone(self.blocked({"tool_name": "mcp__docs__create_page", "tool_input": {}}))
@@ -322,6 +404,8 @@ class GuardTests(unittest.TestCase):
                            {"subagent_type": "fork"}, {"prompt": "implement it"}):
             self.assertIsNotNone(self.blocked({"tool_name": "Agent", "tool_input": tool_input}), tool_input)
         self.assertIsNotNone(self.blocked({"tool_name": "Task", "tool_input": {"subagent_type": "general-purpose"}}))
+        # A workflow script names its agents in code, so the guard cannot tell read-only ones apart.
+        self.assertIn("Workflow", self.blocked({"tool_name": "Workflow", "tool_input": {"script": "agent('x')"}}))
 
     def lease_database(self, minutes=60):
         path = self.root / "state/manager.sqlite3"
@@ -359,10 +443,23 @@ class GuardTests(unittest.TestCase):
             self.assertEqual(result.returncode, code, result.stderr)
             self.assertEqual("Blocked git push" in result.stderr, code == 2)
 
+    def test_a_call_the_guard_fails_on_is_blocked_only_during_a_turn(self):
+        live, idle = self.lease_database(), self.root / "none.sqlite3"
+        for event in (bash("env -S \"it's\""), bash(5), {"tool_name": 5}, {"tool_name": "Bash", "tool_input": "x"}):
+            with self.subTest(event=event):
+                stderr = io.StringIO()
+                self.assertEqual(guard.main(io.StringIO(json.dumps(event)), stderr, live), 2)
+                self.assertIn("could not check this call", stderr.getvalue())
+                self.assertEqual(guard.main(io.StringIO(json.dumps(event)), io.StringIO(), idle), 0)
+
     def test_shared_settings_load_the_guard(self):
         settings = json.loads((ROOT / ".claude/settings.json").read_text())
         entry = settings["hooks"]["PreToolUse"][0]
-        self.assertEqual(set(entry["matcher"].split("|")), guard.EDIT_TOOLS | guard.AGENT_TOOLS | {"Bash", guard.LINEAR_MCP_MATCHER})
+        self.assertEqual(set(entry["matcher"].split("|")), guard.EDIT_TOOLS | guard.AGENT_TOOLS
+                         | guard.COMMAND_TOOLS | {"Workflow", guard.LINEAR_MCP_MATCHER, guard.GITHUB_MCP_MATCHER})
+        for tool in ("mcp__github-mcp__push_files", "mcp__claude_ai_GitHub__merge_pull_request", "Workflow",
+                     "Monitor"):
+            self.assertTrue(re.fullmatch(entry["matcher"], tool), tool)
         self.assertIn("python3 -m contract_master.guard", entry["hooks"][0]["command"])
         self.assertFalse((ROOT / ".claude/coordinator-settings.json").exists())
 

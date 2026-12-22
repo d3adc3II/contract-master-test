@@ -55,7 +55,7 @@
     ],
     "PreToolUse": [
       {
-        "matcher": "Edit|MultiEdit|Write|NotebookEdit|Bash|Agent|Task|mcp__.*[Ll][Ii][Nn][Ee][Aa][Rr].*",
+        "matcher": "Edit|MultiEdit|Write|NotebookEdit|Bash|Monitor|Agent|Task|Workflow|mcp__.*[Ll][Ii][Nn][Ee][Aa][Rr].*|mcp__.*[Gg][Ii][Tt][Hh][Uu][Bb].*",
         "hooks": [
           {
             "command": "cd \"$CLAUDE_PROJECT_DIR\" && python3 -m contract_master.guard",

@@ -39,7 +39,7 @@ skill differ, the policies win.
 | 5 | Errors fail closed | turns a `ProviderError`, partial read, unknown dependency shape, timeout or unreadable input into "empty", "ready", "pass" or a default; the safe result is unqueued, stopped or escalated |
 | 6 | Role provenance is trusted | treats `author:`, `verdict` or role fields in worker output as identity; gives a worker manager tokens, database writes, Linear credentials or completion APIs |
 | 7 | Secrets never leak | puts a key, JWT or token in argv, a remote URL, an exception message, a log, Linear, Mem0, a bundle or Git; config may hold only `op://` references |
-| 8 | The guard does not widen | adds to `READ_ONLY_AGENTS`, the allowed runners, Linear read tools/commands or wrappers, or loosens a pattern in `guard.py`, without a test in `tests/test_guard.py` proving the blocked case still blocks |
+| 8 | The guard does not widen | adds to `READ_ONLY_AGENTS`, the allowed runners, Linear or GitHub read tools/commands or wrappers, or loosens a pattern in `guard.py`, without a test in `tests/test_guard.py` proving the blocked case still blocks |
 | 9 | Runs on Python 3.9 | uses 3.10+ syntax or APIs: `X \| Y` in a runtime-evaluated annotation (def signatures, dataclass fields) without `from __future__ import annotations`, `match`, parenthesized context managers, `zip(strict=)`, `itertools.pairwise`. CI runs 3.9 and 3.13, and branch protection requires both jobs (`.github/workflows/verify.yml`) |
 | 10 | Each touched gate has a test | changes a gate in rows 1-9 without a test that fails if the gate is removed; `python3 -m unittest discover -s tests -v` must pass |
 
