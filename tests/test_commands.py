@@ -28,7 +28,17 @@ class OfType:
         return isinstance(other, self.kind)
 
 
-GET, STORE, DATABASE = cli.github.gh_get, OfType(Store), OfType(sqlite3.Connection)
+class StoreAt:
+    """Equal to any store of one database file."""
+
+    def __init__(self, path):
+        self.path = path
+
+    def __eq__(self, other):
+        return isinstance(other, Store) and other.path == self.path
+
+
+GET, DATABASE = cli.github.gh_get, OfType(sqlite3.Connection)
 REPORT, OUTPUT = {"file": "report"}, {"file": "verifier output"}
 TASK = ("T", "TOKEN")
 REPO = {"merge_gate_audited": True, "required_context": ["AGENTS.md"], "checks": {"unit": {"argv": ["true"]}},
@@ -71,7 +81,7 @@ CALLS = {
     "turn-renew": (("L", "--minutes", "5"), "lease.renew", ("L", 5)),
     "turn-end": (("L",), "lease.end", ("L",)),
     "turn-check": ((), "lease.check", ()),
-    "turn-brief": ((), "brief.turn_brief", (STORE, REGISTRY, Fake("orca"))),
+    "turn-brief": ((), "brief.turn_brief", (Fake("store"), REGISTRY, Fake("orca"))),
     "preflight": (("--hold",), "preflight.run", (Fake("lease"), OfType(argparse.Namespace), True)),
     "review-refresh": ((), "governance.refresh", ()),
     "review-scan": ((), "governance.scan", (GET,)),
@@ -111,6 +121,7 @@ class CommandFixture(unittest.TestCase):
             self.patch(module, name)
         self.manager, self.governance = self.fakes["manager"], self.fakes["governance"]
         self.manager.store = Store(self.root / "state.sqlite3")
+        self.store = self.fakes["store"] = StoreAt(self.root / "state.sqlite3")
         self.governance.registry = REGISTRY
         self.fakes["orca"].issue.return_value = "the issue"
         self.task = {"phase": "verifying", "output_commit": "HEAD", "branch": "task/one",
@@ -153,10 +164,11 @@ class WiringTests(CommandFixture):
         self.run_command("plan", *TASK, "FILE")
         self.opened["manager"].assert_called_once_with(str(self.root / "state.sqlite3"), REGISTRY, lease="L")
         self.run_command("review-scan")
-        self.opened["governance"].assert_called_once_with(STORE, REGISTRY, lease="L", checkout=checkout.return_value)
+        self.opened["governance"].assert_called_once_with(self.store, REGISTRY, lease="L",
+                                                          checkout=checkout.return_value)
         checkout.assert_called_once_with(cli.ROOT, self.words["registry"])
         self.run_command("turn-check")
-        self.opened["lease"].assert_called_once_with(STORE)
+        self.opened["lease"].assert_called_once_with(self.store)
         self.run_command("flush")
         self.opened["outbox"].assert_called_once_with(self.manager.store)
 
@@ -181,7 +193,7 @@ class CommandTests(CommandFixture):
         self.run_command("preflight")
         steps = cli.preflight.run.call_args.args[1]
         steps.brief()
-        cli.brief.turn_brief.assert_called_once_with(STORE, REGISTRY, orca)
+        cli.brief.turn_brief.assert_called_once_with(self.store, REGISTRY, orca)
         self.patch(cli, "summarize_reconcile")
         steps.reconcile("HELD")
         self.opened["manager"].assert_called_once_with(str(self.root / "state.sqlite3"), REGISTRY, lease="HELD")
@@ -190,13 +202,14 @@ class CommandTests(CommandFixture):
         for step in (steps.refresh, steps.gap, steps.scan):
             step("HELD")
         # One engine for the three steps: a refresh reloads its registry for the scan.
-        self.opened["governance"].assert_called_once_with(STORE, REGISTRY, lease="HELD", checkout=checkout.return_value)
+        self.opened["governance"].assert_called_once_with(self.store, REGISTRY, lease="HELD",
+                                                          checkout=checkout.return_value)
         self.governance.refresh.assert_called_once_with()
         self.governance.gaps.assert_called_once_with(GET)
         self.governance.scan.assert_called_once_with(GET)
         self.governance.list.return_value = []
         self.assertEqual(steps.reviews(), {"rows": [], "closed": {}})
-        self.opened["governance"].assert_called_with(STORE, REGISTRY)
+        self.opened["governance"].assert_called_with(self.store, REGISTRY)
         self.assertIs(steps.outbox(), cli.brief.outbox_rows.return_value)
         cli.brief.outbox_rows.assert_called_once_with(DATABASE)
 
@@ -217,18 +230,22 @@ class CommandTests(CommandFixture):
     def test_bundle_holds_the_required_documents_of_every_repository(self):
         other = dict(REPO, required_context=["docs/guide.md", "AGENTS.md"])
         Path(self.words["registry"]).write_text(json.dumps(dict(REGISTRY, repositories={"other": other, "R": REPO})))
-        self.run_command("bundle", "COMMIT", "--destination", "D")
+        result = self.run_command("bundle", "COMMIT", "--destination", "D")
+        self.assertIs(result, cli.context.build.return_value)
         cli.context.build.assert_called_once_with(cli.ROOT, "COMMIT", ["AGENTS.md", "docs/guide.md"], "D", ["REVIEWED"])
 
     def test_completion_without_a_workspace_has_no_trees(self):
         read_ancestry = self.patch(cli.followup, "read_ancestry")
-        self.run_command("complete", *TASK, "FILE")
+        result = self.run_command("complete", *TASK, "FILE")
+        self.assertIs(result, self.manager.complete.return_value)
         self.manager.complete.assert_called_once_with(*TASK, REPORT, trees=None, ancestry=read_ancestry.return_value)
-        self.run_command("review-confirm", "R#1", "FILE")
+        result = self.run_command("review-confirm", "R#1", "FILE")
+        self.assertIs(result, self.governance.confirm.return_value)
         self.governance.confirm.assert_called_once_with("R#1", REPORT, trees=None)
 
     def test_a_live_dispatch_is_asked_for(self):
-        self.run_command("prepare-dispatch", *TASK, "FILE", "--live")
+        result = self.run_command("prepare-dispatch", *TASK, "FILE", "--live")
+        self.assertIs(result, self.manager.prepare_dispatch.return_value)
         self.manager.prepare_dispatch.assert_called_once_with(*TASK, REPORT, True)
 
     def test_github_writes_only_with_live_and_as_the_right_app(self):
@@ -254,22 +271,26 @@ class CommandTests(CommandFixture):
         self.governance.get.return_value = {"repo": "R", "phase": "awaiting_merge", "head_sha": "HEAD"}
         self.assertTrue(self.run_command("review-merge", "R#1")["dry_run"])
         self.governance.merge.assert_not_called()
-        self.run_command("review-merge", "R#1", "--live")
+        result = self.run_command("review-merge", "R#1", "--live")
+        self.assertIs(result, self.governance.merge.return_value)
         self.governance.merge.assert_called_once_with("R#1", ANY, GET)
         self.governance.merge.call_args.args[1](REPO)
         client.assert_called_once_with(REPO, "merge")
 
     def test_a_task_checkout_is_checked_against_its_own_scope_and_required_checks(self):
         required = {"unit": {"argv": ["true"]}}
-        self.run_command("inspect-checkout", "T", "/workspace", "COMMIT")
+        result = self.run_command("inspect-checkout", "T", "/workspace", "COMMIT")
+        self.assertIs(result, cli.evidence.inspect_checkout.return_value)
         cli.evidence.inspect_checkout.assert_called_once_with("/workspace", "BASE", "COMMIT", ["src"], required)
-        self.run_command("run-checks", "T", "/workspace", "COMMIT")
+        result = self.run_command("run-checks", "T", "/workspace", "COMMIT")
+        self.assertIs(result, cli.evidence.commit_checks.return_value)
         cli.evidence.commit_checks.assert_called_once_with("/workspace", "COMMIT", required)
 
     def test_a_governance_key_runs_the_checks_of_its_record(self):
         self.governance.get.return_value = {"checks": {"recorded": {"argv": ["true"]}}}
-        self.run_command("run-checks", "R#1", "/workspace", "COMMIT")
-        self.opened["governance"].assert_called_once_with(STORE, REGISTRY)
+        result = self.run_command("run-checks", "R#1", "/workspace", "COMMIT")
+        self.assertIs(result, cli.evidence.commit_checks.return_value)
+        self.opened["governance"].assert_called_once_with(self.store, REGISTRY)
         cli.evidence.commit_checks.assert_called_once_with("/workspace", "COMMIT", {"recorded": {"argv": ["true"]}})
 
     def test_an_unknown_governance_record_is_refused(self):
@@ -296,8 +317,9 @@ class CommandTests(CommandFixture):
         git("checkout", "-q", "--detach", branched)
         head = commit("PR head")
         self.governance.get.return_value = {"repo": "R", "base_sha": base, "head_sha": head, "checks": {"unit": {}}}
-        self.run_command("review-inspect", "R#1", str(self.root))
-        self.opened["governance"].assert_called_once_with(STORE, REGISTRY)
+        result = self.run_command("review-inspect", "R#1", str(self.root))
+        self.assertIs(result, cli.evidence.inspect_checkout.return_value)
+        self.opened["governance"].assert_called_once_with(self.store, REGISTRY)
         cli.evidence.inspect_checkout.assert_called_once_with(self.root, branched, head, ["docs"], {"unit": {}})
         git("checkout", "-q", "--detach", base)
         with self.assertRaisesRegex(ContractError, "Workspace HEAD differs"):
