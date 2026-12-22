@@ -45,7 +45,9 @@ class SweepTests(unittest.TestCase):
         self.registry = self.base / "registry.json"
         self.registry.write_text(json.dumps({"repositories": {"sample": {"url": "https://github.com/" + REPO}}}))
         self.records, self.reviews, self.rows, self.projects, self.hidden = {}, [], [], [], []
+        self.remote = lambda slug: str(self.github)
         self.busy = set()
+        self.listing = {"truncated": False}
         self.now = time.time() + 30 * DAY
 
     def clone(self, path):
@@ -65,6 +67,10 @@ class SweepTests(unittest.TestCase):
                                   "issue": {"repo_id": "sample"}, **fields}
         return path
 
+    @staticmethod
+    def row(path, live=0):
+        return {"path": str(path), "liveTerminalCount": live, "unverifiableTerminalCount": 0, "agents": []}
+
     def run_command(self, argv):
         joined = " ".join(argv)
         if joined.endswith(" tasks"):
@@ -74,7 +80,7 @@ class SweepTests(unittest.TestCase):
         elif joined.endswith(" review-list"):
             result = self.reviews
         elif "worktree ps" in joined:
-            result = {"worktrees": self.rows, "truncated": False}
+            result = {"worktrees": self.rows, **self.listing}
         elif "repo list" in joined:
             result = {"repos": self.projects}
         elif "repo hide" in joined:
@@ -84,11 +90,11 @@ class SweepTests(unittest.TestCase):
             raise AssertionError("unexpected command: " + joined)
         return json.dumps({"ok": True, "result": result})
 
-    def sweep(self, *extra, run=None):
+    def sweep(self, *extra, run=None, busy=None):
         argv = ["--root", str(self.root), "--state-dir", str(self.state), "--registry", str(self.registry), *extra]
         with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
             self.code = sweep.main(argv, run=run or self.run_command, now=self.now,
-                                   remote=lambda slug: str(self.github), busy=lambda: set(self.busy))
+                                   remote=self.remote, busy=busy or (lambda: set(self.busy)))
         return json.loads((self.state / "sweep-result.json").read_text())
 
     def assert_kept(self, path, reason):
@@ -201,10 +207,77 @@ class SweepTests(unittest.TestCase):
         process = self.checkout("task-1")
         terminal = self.checkout("task-2")
         self.busy.add(str(process / "sub"))
-        self.rows.append({"path": str(terminal), "liveTerminalCount": 1})
+        self.rows.append(self.row(terminal, live=1))
         result = self.sweep("--delete")
         self.assertIn("in use", result["kept"][str(process)])
         self.assertIn("in use", result["kept"][str(terminal)])
+
+    def test_an_orca_answer_without_the_expected_fields_stops_the_run(self):
+        path = self.checkout()
+        self.rows.append({"path": str(path)})
+        self.assertIn("KeyError", self.sweep("--delete")["error"])
+        self.rows.clear()
+        for self.listing in ({}, {"truncated": True}):
+            self.assertIsNotNone(self.sweep("--delete")["error"])
+        self.assertTrue(path.exists())
+
+    def test_a_commit_that_no_branch_names_is_kept(self):
+        path = self.checkout()
+        git(path, "checkout", "-q", "--detach")
+        self.commit(path)
+        git(path, "checkout", "-q", "main")
+        self.assert_kept(path, "not on GitHub")
+
+    def test_a_commit_fetched_from_another_checkout_is_kept(self):
+        path, other = self.checkout(), self.clone(self.base / "other")
+        head = self.commit(other)
+        git(path, "fetch", "-q", str(other), head)
+        self.assert_kept(path, "not on GitHub")
+
+    def test_edits_hidden_from_git_status_are_kept(self):
+        for number, flag in enumerate(("--skip-worktree", "--assume-unchanged")):
+            with self.subTest(flag=flag):
+                path = self.checkout("task-{}".format(number))
+                git(path, "update-index", flag, "a.txt")
+                (path / "a.txt").write_text("changed\n")
+                self.assertIn("hidden", self.sweep("--delete")["kept"][str(path)])
+
+    def test_a_checkout_with_its_own_filter_is_kept_without_running_it(self):
+        path = self.checkout()
+        ran = self.base / "ran"
+        git(path, "config", "filter.x.clean", "touch {}; cat".format(ran))
+        (path / ".git/info/attributes").write_text("* filter=x\n")
+        os.utime(path / "a.txt", (1, 1))
+        self.assert_kept(path, "filter")
+        self.assertFalse(ran.exists())
+
+    def test_work_saved_during_the_github_check_is_kept(self):
+        path = self.checkout()
+
+        def edit_meanwhile(slug):
+            (path / "new.txt").write_text("new\n")
+            return str(self.github)
+
+        self.remote = edit_meanwhile
+        self.assert_kept(path, "uncommitted")
+
+    def test_an_interrupted_run_leaves_a_result_that_says_so(self):
+        first, second = self.checkout("task-1"), self.checkout("task-2")
+
+        def killed():
+            if not first.exists():
+                raise KeyboardInterrupt
+            return set()
+
+        with self.assertRaises(KeyboardInterrupt):
+            self.sweep("--delete", busy=killed)
+        result = json.loads((self.state / "sweep-result.json").read_text())
+        self.assertEqual(result["removed"], [str(first)])
+        self.assertIn("did not finish", result["error"])
+        self.assertTrue(second.exists())
+
+    def test_free_disk_space_is_reported(self):
+        self.assertIsInstance(self.sweep()["disk_free_gb"], int)
 
     def test_a_checkout_whose_objects_another_borrows_is_kept(self):
         path = self.checkout()
@@ -216,7 +289,7 @@ class SweepTests(unittest.TestCase):
         path = self.checkout()
         borrower = self.base / "workspace"
         git(self.base, "clone", "-q", "--shared", str(path), str(borrower))
-        self.rows.append({"path": str(borrower)})
+        self.rows.append(self.row(borrower))
         self.assert_kept(path, "borrows")
 
     def test_a_checkout_with_linked_worktrees_is_kept(self):

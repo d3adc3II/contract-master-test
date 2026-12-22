@@ -18,6 +18,7 @@ import sys
 import tempfile
 import time
 from pathlib import Path
+from typing import NamedTuple, Optional
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -40,6 +41,14 @@ SAFE_GIT = ["git", "--no-optional-locks", "-c", "core.fsmonitor=false", "-c", "c
 
 class Keep(Exception):
     """Why a checkout stays."""
+
+
+class Record(NamedTuple):
+    """One task or governance record of the manager."""
+    finished: bool
+    slug: Optional[str]
+    checkout: Optional[str]  # the task's `workspace` field; governance records name no folder
+    data: dict
 
 
 def run_command(argv):
@@ -109,7 +118,6 @@ def commits(value, keys=None):
 
 
 def read_records(run, registry):
-    """Every task and governance record as (finished, repository slug, workspace path, record)."""
     repositories = json.loads(Path(registry).read_text())["repositories"]
     manager = [sys.executable, "-m", "contract_master", "--registry", str(registry)]
     records = []
@@ -117,24 +125,25 @@ def read_records(run, registry):
         task = result_of(run, manager + ["show", summary["id"]])
         url = (task.get("policy") or {}).get("url") or repositories.get(task["issue"]["repo_id"], {}).get("url")
         match = SLUG.search(url or "")
-        records.append((task["phase"] in FINISHED_TASK, match and match.group(1), task.get("workspace"), task))
+        records.append(Record(task["phase"] in FINISHED_TASK, match and match.group(1), task.get("workspace"), task))
     for review in result_of(run, manager + ["review-list"]):
-        records.append((review["phase"] in FINISHED_REVIEW, review["repo"], None, review))
+        records.append(Record(review["phase"] in FINISHED_REVIEW, review["repo"], None, review))
     return records
 
 
 def repository_of(path, records):
     """The repository of the finished record this checkout belongs to; Keep when there is none."""
-    mine = [record for record in records if record[2] == str(path)]
+    mine = [record for record in records if record.checkout == str(path)]
     if not mine:
         head = git(path, "rev-parse", "HEAD").strip()
-        if not any(head in commits(record[3]) for record in records if not record[0]):
-            mine = [record for record in records if record[0] and head in commits(record[3], COMMIT_KEYS)]
+        if not any(head in commits(record.data) for record in records if not record.finished):
+            mine = [record for record in records if record.finished and head in commits(record.data, COMMIT_KEYS)]
     if not mine:
         raise Keep("no record of finished or unfinished work names it")
-    if not all(record[0] for record in mine):
-        raise Keep("work not finished: " + ", ".join(sorted({record[3]["phase"] for record in mine if not record[0]})))
-    slugs = {record[1] for record in mine}
+    unfinished = sorted({record.data["phase"] for record in mine if not record.finished})
+    if unfinished:
+        raise Keep("work not finished: " + ", ".join(unfinished))
+    slugs = {record.slug for record in mine}
     if len(slugs) != 1 or None in slugs:
         raise Keep("its repository is not known")
     return slugs.pop()
@@ -159,7 +168,20 @@ def within(path, parent):
     return path == parent or path.startswith(parent + os.sep)
 
 
+def check_unused(path, now, busy, live):
+    if now - newest_change(path) < QUIET_DAYS * DAY:
+        raise Keep("changed in the last {} days".format(QUIET_DAYS))
+    if any(within(used, str(path)) for used in list(busy()) + live):
+        raise Keep("in use by a process or terminal")
+
+
 def check_clean(path):
+    # First: `git status` runs a filter that the checkout's own config defines.
+    names = git(path, "config", "--local", "--name-only", "--list").splitlines()
+    if any(name.startswith(("filter.", "include.", "includeif.")) for name in names):
+        raise Keep("its Git config defines a filter or include")
+    if any(line[0] != "H" for line in git(path, "ls-files", "-v").splitlines()):
+        raise Keep("a file's edits may be hidden from git status")
     for line in git(path, "status", "--porcelain", "--ignored", "--untracked-files=all").splitlines():
         if not line.startswith("!! "):
             raise Keep("uncommitted or untracked work")
@@ -171,41 +193,31 @@ def check_clean(path):
 
 
 class GitHub:
-    """One throwaway copy of each repository's GitHub branches and pull requests, fetched once per run."""
+    """The commits on each repository's GitHub branches and pull requests, fetched once per run."""
 
     def __init__(self, directory, remote):
-        self.directory, self.remote, self.copies = Path(directory), remote, {}
+        self.directory, self.remote, self.known = Path(directory), remote, {}
 
-    def copy(self, slug):
-        if slug not in self.copies:
-            path = self.directory / str(len(self.copies))
-            git(self.directory, "init", "-q", "--bare", str(path))
-            git(path, "-c", "credential.helper=", "-c", "credential.helper=!gh auth git-credential",
+    def commits(self, slug):
+        if slug not in self.known:
+            copy = Path(tempfile.mkdtemp(dir=str(self.directory)))
+            git(copy, "init", "-q", "--bare")
+            git(copy, "-c", "credential.helper=", "-c", "credential.helper=!gh auth git-credential",
                 "fetch", "-q", "--no-tags", self.remote(slug),
                 "+refs/heads/*:refs/remotes/branch/*", "+refs/pull/*/head:refs/remotes/pull/*")
-            self.copies[slug] = path
-        return self.copies[slug]
-
-    def holds(self, slug, commit):
-        try:
-            return bool(git(self.copy(slug), "for-each-ref", "--count=1", "--contains", commit).strip())
-        except subprocess.CalledProcessError:
-            if slug not in self.copies:
-                raise  # the fetch failed: that says nothing about the commit
-            return False
+            self.known[slug] = set(git(copy, "rev-list", "--all").split())
+        return self.known[slug]
 
 
 def check_published(path, slug, github):
-    tips = {git(path, "rev-parse", "HEAD").strip()}
-    for line in git(path, "for-each-ref", "--format=%(refname) %(objectname) %(*objectname)").splitlines():
-        name, *ids = line.split()
-        if name == "refs/stash":
-            raise Keep("has a stash")
-        if not name.startswith("refs/remotes/"):
-            tips.add(ids[-1])
-    missing = sorted(tip for tip in tips if not github.holds(slug, tip))
+    """Every commit stored in the checkout is on GitHub, also one that only the reflog or a fetch left behind."""
+    if git(path, "for-each-ref", "refs/stash").strip():
+        raise Keep("has a stash")
+    stored = git(path, "cat-file", "--batch-all-objects", "--batch-check=%(objecttype) %(objectname)")
+    held = {line.split()[1] for line in stored.splitlines() if line.startswith("commit ")}
+    missing = sorted(held - github.commits(slug))
     if missing:
-        raise Keep("commit not on GitHub: " + missing[0][:12])
+        raise Keep("{} commits not on GitHub, such as {}".format(len(missing), missing[0][:12]))
 
 
 def borrowed(paths):
@@ -214,7 +226,7 @@ def borrowed(paths):
     for path in paths:
         alternates = Path(path) / ".git/objects/info/alternates"
         if alternates.is_file():
-            found.extend(os.path.realpath(line) for line in alternates.read_text().splitlines() if line)
+            found.extend(os.path.realpath(alternates.parent.parent / line) for line in alternates.read_text().splitlines() if line)
     return found
 
 
@@ -228,54 +240,72 @@ def hide(run, project_ids):
     return True
 
 
-def sweep(run, args, now, remote, busy, outcome):
+def sweep(run, args, now, remote, busy, outcome, save):
     records = read_records(run, args.registry)
-    rows = result_of(run, [orca(), "worktree", "ps", "--limit", "1000", "--json"])
-    if rows.get("truncated"):
+    listing = result_of(run, [orca(), "worktree", "ps", "--limit", "1000", "--json"])
+    if listing["truncated"]:
         raise RuntimeError("Orca cut its workspace list short, so live terminals cannot be ruled out")
-    live = [row["path"] for row in rows["worktrees"]
-            if row.get("liveTerminalCount") or row.get("unverifiableTerminalCount") or row.get("agents")]
+    live = [row["path"] for row in listing["worktrees"]
+            if row["liveTerminalCount"] or row["unverifiableTerminalCount"] or row["agents"]]
     projects = result_of(run, [orca(), "repo", "list", "--json"])["repos"]
-    known = {row["path"] for row in rows["worktrees"]} | {project["path"] for project in projects}
+    known = {row["path"] for row in listing["worktrees"]} | {project["path"] for project in projects}
     root = Path(args.root).resolve()
     checkouts = sorted(path for path in root.iterdir() if path.is_dir() and not path.is_symlink())
+
+    def check(path, github):
+        if not (path / ".git").is_dir():
+            raise Keep("not a full clone")
+        check_unused(path, now, busy, live)
+        if any(within(used, str(path)) for used in borrowed(known.union(map(str, checkouts)))):
+            raise Keep("another checkout borrows its objects")
+        worktrees = path / ".git/worktrees"
+        if worktrees.is_dir() and any(worktrees.iterdir()):
+            raise Keep("has a linked worktree elsewhere")
+        slug = repository_of(path, records)
+        check_clean(path)
+        check_published(path, slug, github)
+        # Again: the GitHub fetch can take minutes, and someone may have started work meanwhile.
+        check_unused(path, now, busy, live)
+        check_clean(path)
+
     with tempfile.TemporaryDirectory() as directory:
         github = GitHub(directory, remote)
         for path in checkouts:
             name = str(path)
             try:
-                if not (path / ".git").is_dir():
-                    raise Keep("not a full clone")
-                if now - newest_change(path) < QUIET_DAYS * DAY:
-                    raise Keep("changed in the last {} days".format(QUIET_DAYS))
-                if any(within(used, name) for used in busy()) or any(within(used, name) for used in live):
-                    raise Keep("in use by a process or terminal")
-                if any(within(used, name) for used in borrowed(known.union(map(str, checkouts)))):
-                    raise Keep("another checkout borrows its objects")
-                if (path / ".git/worktrees").is_dir() and any((path / ".git/worktrees").iterdir()):
-                    raise Keep("has a linked worktree elsewhere")
-                slug = repository_of(path, records)
-                check_clean(path)
-                check_published(path, slug, github)
-                if not args.delete:
-                    outcome["removable"].append(name)
-                    continue
-                shutil.rmtree(path)
-                outcome["removed"].append(name)
-                if not hide(run, [project["id"] for project in projects if project["path"] == name]):
-                    outcome["not_hidden"].append(name)
+                check(path, github)
             except Keep as reason:
                 outcome["kept"][name] = str(reason)
-            except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:
-                outcome["kept"][name] = "could not check or remove: " + type(error).__name__
-    for path in sorted(known):
+                continue
+            except (OSError, ValueError, subprocess.SubprocessError) as error:
+                outcome["kept"][name] = "could not check: " + type(error).__name__
+                continue
+            if not args.delete:
+                outcome["removable"].append(name)
+                continue
+            try:
+                shutil.rmtree(path)
+            except OSError as error:
+                outcome["kept"][name] = "removal failed partway: " + type(error).__name__
+                continue
+            outcome["removed"].append(name)
+            if not hide(run, [project["id"] for project in projects if project["path"] == name]):
+                outcome["not_hidden"].append(name)
+            save()
+    outcome["idle"] = idle_workspaces(known, root, now)
+
+
+def idle_workspaces(paths, root, now):
+    idle = []
+    for path in sorted(paths):
         if within(path, str(root)) or not os.path.isdir(path):
             continue
         try:
             if now - newest_change(path) >= IDLE_DAYS * DAY:
-                outcome["idle"].append(path)
+                idle.append(path)
         except OSError:
             pass  # unreadable: not listed, and nothing is ever done to a workspace anyway
+    return idle
 
 
 def main(argv=None, run=None, now=None, remote=None, busy=None):
@@ -286,19 +316,26 @@ def main(argv=None, run=None, now=None, remote=None, busy=None):
     parser.add_argument("--registry", default=str(ROOT / "config/registry.json"))
     args = parser.parse_args(argv)
     now = time.time() if now is None else now
-    outcome = {"ran_at": now, "delete": args.delete, "error": None,
+    outcome = {"ran_at": now, "delete": args.delete, "error": "the run did not finish",
+               "disk_free_gb": shutil.disk_usage(args.root).free // 2 ** 30,
                "removable": [], "removed": [], "not_hidden": [], "kept": {}, "idle": []}
+    state = Path(args.state_dir)
+    state.mkdir(parents=True, exist_ok=True)
+
+    def save():
+        temporary = state / (RESULT + ".tmp")
+        temporary.write_text(json.dumps(outcome, indent=1) + "\n")
+        temporary.replace(state / RESULT)
+
+    save()
     try:
         if remote is None:
             sign_in()
-        sweep(run or run_command, args, now, remote or github_url, busy or process_directories, outcome)
+        sweep(run or run_command, args, now, remote or github_url, busy or process_directories, outcome, save)
+        outcome["error"] = None
     except Exception as error:  # noqa: BLE001 - the failure must reach the result file for Sweepie to report
         outcome["error"] = repr(error)
-    state = Path(args.state_dir)
-    state.mkdir(parents=True, exist_ok=True)
-    temporary = state / (RESULT + ".tmp")
-    temporary.write_text(json.dumps(outcome, indent=1) + "\n")
-    temporary.replace(state / RESULT)
+    save()
     print(json.dumps({key: len(value) if isinstance(value, (list, dict)) else value
                       for key, value in outcome.items()}))
     return 1 if outcome["error"] else 0

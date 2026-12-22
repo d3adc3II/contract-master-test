@@ -2,7 +2,8 @@
 
 Manual manager change (`docs/policies/skills.md`, "Manual manager changes"). Tracked by
 [D3S-295](https://linear.app/d3space/issue/D3S-295). Designed with the owner on 2026-12-22.
-Decision record: [ADR 0002](../adr/0002-scripted-checkout-removal.md). Not implemented yet.
+Decision record: [ADR 0002](../adr/0002-scripted-checkout-removal.md). Implemented; the live
+steps at the end are the owner's.
 
 ## Why
 
@@ -27,27 +28,37 @@ two runs only report; the owner then adds `--delete`.
 A task checkout, and only when all of these hold. Anything that cannot be checked is kept.
 
 1. **Finished**: the manager records its task as `done` or `superseded`, or its governance
-   PR as merged or closed. A checkout is linked to a record by the recorded workspace
-   path, or, for verification and merge clones, by its `HEAD` being a commit recorded on
-   finished records only. Folder names and dates decide nothing.
-2. **Nothing lost**: no uncommitted, untracked or stashed work, and every commit on every
-   local branch is on a GitHub branch or pull request of the record's repository. A
-   clone's `origin` is not proof: verification clones point at another local checkout.
-3. **Not in use**: no live terminal or agent in it, and no other checkout borrows its
-   objects (`.git/objects/info/alternates`).
-4. **Left alone**: no file in it changed for 7 days.
+   PR as `done` or `closed`. A checkout is linked to a record by the task's `workspace`
+   field, or, for verification and merge clones, by its `HEAD` being a commit recorded on
+   finished records and on no unfinished one. Folder names and dates decide nothing.
+2. **Nothing lost**: no uncommitted, untracked or stashed work, and every commit stored in
+   it is on a GitHub branch or pull request of the record's repository, including one that
+   only the reflog or a fetch by commit id left behind. A clone's `origin` is not proof:
+   verification clones point at another local checkout. Ignored files must be regenerable
+   (`__pycache__`, `node_modules`, `dist`, `*.egg-info`, `*.tsbuildinfo`): some checkouts
+   hold an ignored Beads or manager database. A checkout is also kept when its index flags
+   can hide edits, or its own Git config defines a filter, which `git status` would run.
+3. **Not in use**: no process, live terminal or agent in it, no linked worktree elsewhere,
+   and no known checkout borrows its objects (`.git/objects/info/alternates`).
+4. **Left alone**: no working file or local Git log changed for 7 days. The rest of `.git`
+   does not count, because `git status` and `git fetch` rewrite it.
 
-It never touches a workspace, never passes `--force` to Orca, and keeps the manager's
-ownership rows.
+Use, age and cleanliness are checked again right before the removal, because the GitHub
+fetch in between can take minutes. Only full clones directly inside `contract-master-tasks`
+are considered. The script never touches a workspace and keeps the manager's ownership rows.
 
-On 2026-12-22, by condition 1 alone: 91 checkouts were finished (46 by path, 45 by
-`HEAD`), 7 belonged to escalated tasks and 35 matched no record. The 35 are kept and
-listed. Conditions 2 to 4 were not measured.
+A report-only run against the manager's records on 2026-12-22, with every condition: 88
+removable, 45 kept.
+
+Known limits: a process of another user is not visible, and a borrower that Orca does not
+know is not found. A governance record that stays `ineligible` or `escalated` after its PR
+closed keeps its checkout.
 
 ### What it only lists
 
 - Checkouts kept, each with the reason.
 - Orca workspaces in every repository with no file change for 14 days.
+- Free disk space on RH3.
 
 ### Sweepie
 
@@ -59,8 +70,19 @@ listed. Conditions 2 to 4 were not measured.
   replaces Ops watch's own list of cleanup candidates.
 - The "Workspace cleanup" bot is retired once the script has deleted successfully.
 
-## To settle while implementing
+## Settled while implementing
 
-- Whether any manager command reads the folder of a finished task again. If one does, keep
-  that folder or change the command first.
-- Ignored files are deleted with their checkout. Check what the current ones hold.
+- No manager command reads the folder of a finished task: `claim`, `handoff` and `open-pr`
+  use the recorded path only in unfinished phases or as text.
+- 84 checkouts are registered in Orca as projects of their own. Orca has no command that
+  forgets a project, so the script hides each one it removed.
+- The GitHub login is in a keyring on Orca's own D-Bus, which a timer does not inherit. The
+  script looks for the bus that has it, as `antigravity-verify` does.
+
+## Live steps, after the merge
+
+1. Update the trusted checkout, then install the timer ([Checkout sweep](../operations/orca.md#checkout-sweep)).
+2. Rename the bot to Sweepie in Orca, and its automation `b70ed51c…`.
+3. In `~/.orca/bots`, change the name in Ops watch's `SOUL.md` and `AGENTS.md` and in Owner
+   briefing's `SOUL.md`, and replace Ops watch's own cleanup list with `sweep-result.json`.
+4. After two reports, add `--delete`. After the first removal, retire the Workspace cleanup bot.

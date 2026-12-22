@@ -1,0 +1,10 @@
+[Unit]
+Description=Sweep finished Contract Master task checkouts (docs/operations/orca.md, "Checkout sweep")
+
+[Service]
+Type=oneshot
+Environment=PATH=%h/.config/orca/cli/bin:/usr/local/bin:/usr/bin
+WorkingDirectory=%h/orca/workspaces/Main/contract-master
+# Reports only. After two reported runs the owner adds --delete with `systemctl --user edit sweepie.service`.
+ExecStart=/usr/bin/python3 scripts/sweep_checkouts.py
+TimeoutStartSec=30min

@@ -85,7 +85,7 @@ PR, is not work); the precheck then skips the tick, and because a skip is not
 `completed` the next tick checks again. Any other exit, including a crash, starts the
 turn. Reconcile alone takes 7 to 8 minutes (preflight took 447 s on 2026-12-13), so the
 precheck timeout is 600 s (Orca allows at most 600 s). A precheck that times out skips the
-tick, which Ops watch reports as a missed coordinator run; the fix is a faster
+tick, which Sweepie reports as a missed coordinator run; the fix is a faster
 reconcile (Beads `contract-master-cu9`). A turn,
 scheduled or manual ("Run now" skips the precheck), starts with `turn-claim`, then
 `preflight --hold` when nothing was claimed, and stops at once when it is idle.
@@ -173,7 +173,7 @@ read-only boundary lives in each bot's `SOUL.md` and automation prompt; no setti
 enforces it, so review both before widening a bot.
 
 Created 2026-12-03 on ntnsg-rh3 (`~/.orca/bots/<name>`), all times Asia/Singapore.
-As of 2026-12-07, PR desk and Ops watch run on Antigravity and the other bots on
+As of 2026-12-07, PR desk and Sweepie (named Ops watch until D3S-295) run on Antigravity and the other bots on
 Codex; the agent only reports and plays no part in task verification:
 
 | Bot | Automation | Wakes on | Reports |
@@ -182,7 +182,7 @@ Codex; the agent only reports and plays no part in task verification:
 | Intake desk | `10891a78-8939-40b3-9c1a-e9dba4550207` | `linear.issue_created`, `linear.issue_moved` in D3S | the same checks for that issue |
 | PR desk | `b131debd-c1bc-43b6-a927-e38048cdbeba` | weekdays 09:00-18:00, every 30 minutes, when the `prs` precheck finds a change | every check suite on each open PR's head SHA, a human's `CHANGES_REQUESTED`, merged `task/…` PRs still awaiting Claude's final confirmation |
 | PR desk | `bcb8b7f0-def8-446c-a5fd-187f442040af` | `github.pr_opened`, `github.ci_failed`, `github.review`, `github.pr_merged` in the six registered repositories | the same checks for that PR |
-| Ops watch | `b70ed51c-dead-49f0-8810-2261c46c2e46` | hourly, when the `ops` precheck finds a change or the 08:00 summary is due | `doctor` blockers, workers gone without `worker_done`, escalations, idle tasks, a missed coordinator run; pending Orca skill updates on RH3; alma-worker unreachable or its Orca version differing from RH3 or the pve-orchenv pin; once a day workspace cleanup candidates and RH3's Orca version; RH1 retired from drift monitoring |
+| Sweepie | `b70ed51c-dead-49f0-8810-2261c46c2e46` | hourly, when the `ops` precheck finds a change or the 08:00 summary is due | `doctor` blockers, workers gone without `worker_done`, escalations, idle tasks, a missed coordinator run; pending Orca skill updates on RH3; alma-worker unreachable or its Orca version differing from RH3 or the pve-orchenv pin; the last checkout sweep (below); once a day RH3's Orca version; RH1 retired from drift monitoring |
 | Owner briefing | `1595e58f-8cbc-4795-b148-be1a515f361d` | weekdays 08:30 | one briefing built from the three bots above |
 
 Event automations use `--results-to chat`: the default for an automation that only
@@ -192,12 +192,12 @@ owner) reach Intake desk only through its 08:00 check. `github.ci_passed` and
 `github.ci_finished` follow one named PR only, so PR desk's schedule covers passing
 checks.
 
-Ops watch and PR desk's schedule start an agent only when there is something new.
+Sweepie and PR desk's schedule start an agent only when there is something new.
 Their automations run a precheck (`--precheck-timeout 120`): `python3
 <checkout>/scripts/bot_precheck.py ops` and `python3 <checkout>/scripts/bot_precheck.py prs`
 ([plan](../plans/bot-precheck.md)). The script runs the routine checks read-only, compares
 its findings with the previous run's (state in `~/.local/state/contract-master/`), and
-exits 0 to start the agent on a new or resolved finding, or for Ops watch's first run
+exits 0 to start the agent on a new or resolved finding, or for Sweepie's first run
 on or after 08:00; otherwise it exits 1 and Orca records the run as `skipped_precheck`.
 The `ops` mode also validates `orca --version` and reads `orca skills update --all --dry-run --json` on RH3
 (findings `skills:rh3:<skill>:<change>`). It asks alma-worker only for
@@ -217,6 +217,40 @@ single-purpose bots (Workspace cleanup, the monthly D3space backlog report) were
 disabled on 2026-12-03; Backlog cleanup, Project briefing, OrcaUP and Pull request
 review had none active. A bot is never a second scheduler for tasks: only the
 coordinator automation above triages, plans and dispatches.
+
+## Checkout sweep
+
+`scripts/sweep_checkouts.py` removes finished task checkouts from `contract-master-tasks`
+([plan](../plans/sweepie.md), [ADR 0002](../adr/0002-scripted-checkout-removal.md)). It is
+a plain script, not a bot. It only reports unless it gets `--delete`, keeps anything it
+cannot check, and never removes a workspace or an ownership row. After a removal it hides
+the checkout's project in Orca, because Orca has no command that forgets one.
+
+A systemd user timer on RH3 runs it on the 1st, 11th and 21st at 07:00 Singapore time.
+Install it once, from the trusted checkout:
+
+```sh
+cp scripts/sweepie/sweepie.* ~/.config/systemd/user/
+systemctl --user daemon-reload
+systemctl --user enable --now sweepie.timer
+systemctl --user start sweepie.service   # first report
+```
+
+The result is `~/.local/state/contract-master/sweep-result.json`: `removable`, `removed`,
+`kept` with a reason for each, `idle` workspaces (no file change for 14 days) and
+`disk_free_gb`. It is saved after each removal, so a killed run still shows what it removed. The
+`ops` precheck turns it into findings for Sweepie: `sweep:never-ran`, `sweep:missed` (no
+run for 12 days), `sweep:failed`, `sweep:not-hidden:<n>` and `sweep:list:<digest>`, which
+changes when a list does. Sweepie then reads the file and reports it.
+
+After two reported runs the owner turns removal on with `systemctl --user edit
+sweepie.service`:
+
+```ini
+[Service]
+ExecStart=
+ExecStart=/usr/bin/python3 scripts/sweep_checkouts.py --delete
+```
 
 ## Orca upgrades on RH3
 
@@ -240,7 +274,7 @@ and before stopping Orca, and `unfreeze` after the readiness check passes
 
 `check --target <new>` prints the same reasons without changing anything.
 `record-probe <dispatch-id>` records a passed alma-worker probe. The outcome is in
-`~/.local/state/contract-master/orca-upgrade.json`; Ops watch reports it as
+`~/.local/state/contract-master/orca-upgrade.json`; Sweepie reports it as
 `upgrade:<target>:<outcome>` until it is `done`.
 
 ## Renovate runner
@@ -433,7 +467,7 @@ already has.
 
 Never run `agy` or `codex exec` directly in a turn: the guard refuses both and allows
 only the two wrappers. Never use `--dangerously-skip-permissions` or Codex's bypass flag.
-One XHigh verification costs about 2-3% of the weekly Gemini quota; Ops watch and PR
+One XHigh verification costs about 2-3% of the weekly Gemini quota; Sweepie and PR
 desk run on Antigravity too and share it (`agy usage` shows both limits). The Codex
 fallback shares the Codex quota with the automations still on Codex, and works only
 while the Codex subscription stays.

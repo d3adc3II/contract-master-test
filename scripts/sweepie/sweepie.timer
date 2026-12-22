@@ -1,0 +1,9 @@
+[Unit]
+Description=Sweep finished task checkouts on the 1st, 11th and 21st
+
+[Timer]
+OnCalendar=*-*-01,11,21 07:00:00 Asia/Singapore
+Persistent=true
+
+[Install]
+WantedBy=timers.target
