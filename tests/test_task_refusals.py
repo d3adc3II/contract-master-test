@@ -2,7 +2,9 @@
 import json
 import time
 import unittest
+from unittest import mock
 
+from contract_master import context
 from contract_master.contracts import ContractError, digest
 from contract_master.store import Store
 from contract_master.turns import DEFAULT_MINUTES, TurnLease
@@ -64,6 +66,12 @@ class IntakeTests(RefusalFixture):
                          ("Blocked dependencies: dep-1", True, held))
 
 
+class DependencyTests(RefusalFixture):
+    def test_unknown_status_is_refused(self):
+        with self.assertRaisesRegex(ContractError, "Unknown dependency status"):
+            self.manager.dependency("dep-1", "paused", "2026-10-25T00:00:00.000Z")
+
+
 class OwnershipTests(RefusalFixture):
     def test_claim_returns_the_token_to_the_same_owner_and_workspace_only(self):
         self.start()
@@ -86,6 +94,45 @@ class OwnershipTests(RefusalFixture):
         self.refused("blocked or requires replanning", self.manager.prepare_dispatch, self.runner)
         self.manager.dependency("dep-1", "open", "2026-10-25T01:00:00.000Z")
         self.refused("Dependency no longer permits", self.manager.prepare_dispatch, self.runner)
+
+
+class PlanTests(RefusalFixture):
+    def replan(self, **policy):
+        """Back in planning after the first plan, so the next one must be revision 2."""
+        self.start()
+        self.edit(phase="planning", policy=dict(self.manager.task(self.task_id)["policy"], **policy))
+        return dict(self.plan, revision=2)
+
+    def test_context_must_come_from_a_reviewed_commit(self):
+        self.replan()
+        self.refused("Unreviewed master commit", self.manager.pin_context, dict(self.reference, source_commit=A))
+
+    def test_pinned_context_is_never_replaced(self):
+        self.replan()
+        (self.master / "AGENTS.md").write_text("Another reviewed version.\n")
+        self.git("commit", "-qam", "Second reviewed fixture")
+        commit = self.git("rev-parse", "HEAD").strip()
+        self.registry["reviewed_master_commits"].append(commit)
+        other = context.build(self.master, commit, ["AGENTS.md"], self.root / "context", [commit])
+        self.refused("Retries retain original context", self.manager.pin_context, other)
+        self.manager.pin_context(self.task_id, self.token, self.reference)
+
+    def test_plan_revision_must_be_the_next_one(self):
+        plan = self.replan()
+        for revision in (1, 3):
+            with self.subTest(revision=revision):
+                self.refused("Plan revision mismatch", self.manager.record_plan, dict(plan, revision=revision))
+        self.manager.record_plan(self.task_id, self.token, plan)
+
+    def test_installed_dependency_needs_documentation_of_its_version(self):
+        plan = self.replan(dependency_versions={"/example/library": "2.0"})
+        source = {"library_id": "/example/library", "version": "2.0", "links": ["https://example.invalid/docs"],
+                  "notes": "Parser options"}
+        for sources in ([], [dict(source, version="1.0")], [dict(source, library_id="/example/other")]):
+            with self.subTest(sources=sources):
+                self.refused("Context7 documentation", self.manager.record_plan,
+                             dict(plan, documentation_sources=sources))
+        self.manager.record_plan(self.task_id, self.token, dict(plan, documentation_sources=[source]))
 
 
 class DispatchTests(RefusalFixture):
@@ -126,6 +173,27 @@ class DispatchTests(RefusalFixture):
         with self.assertRaises(KeyError):
             self.manager.prepare_dispatch(self.task_id, self.token, self.runner)
         self.assertEqual(self.manager.task(self.task_id), before)
+
+
+class ImplementationTests(RefusalFixture):
+    def test_report_must_be_for_this_attempt_plan_and_commit(self):
+        self.start(); self.implement()
+        self.edit(phase="implementing", output_commit=None, implementation=None)
+        check = self.checks(B)[0]
+        for message, changes in (("Report plan mismatch", {"plan_revision": 2}),
+                                 ("Stale implementation attempt", {"attempt": 2}),
+                                 ("Required check set differs", {"tests": [dict(check, id="other")]}),
+                                 ("Required check set differs", {"tests": [check, dict(check, evidence="Run again")]}),
+                                 ("exact recorded commit", {"tests": self.checks(C)})):
+            with self.subTest(changes=changes):
+                self.refused(message, self.manager.implementation, dict(self.result, **changes))
+        self.manager.implementation(self.task_id, self.token, self.result)
+
+    def test_failed_checks_are_recorded_for_the_verifier(self):
+        self.start(); self.implement()
+        self.edit(phase="implementing", output_commit=None, implementation=None)
+        self.manager.implementation(self.task_id, self.token, dict(self.result, tests=self.checks(B, passed=False)))
+        self.assertEqual(self.manager.task(self.task_id)["phase"], "verifying")
 
 
 class VerifyTests(RefusalFixture):
@@ -246,6 +314,42 @@ class MergeAuthorizationTests(RefusalFixture):
         self.assertEqual(self.app.writes, before)
 
 
+class ProviderReadTests(RefusalFixture):
+    def ready(self):
+        self.start(); self.implement()
+        self.app = FakeApp()
+        self.manager.open_pr(self.task_id, self.token, self.app)
+        self.manager.verify(self.task_id, self.token, self.verification())
+
+    def test_observed_head_must_be_a_full_commit(self):
+        self.ready()
+        for commit in ("abc", "B" * 40):
+            with self.subTest(commit=commit):
+                self.refused("Expected full commit", self.manager.observe_head, commit)
+
+    def test_head_that_moved_before_the_merge_goes_back_to_verification(self):
+        self.ready()
+        self.app.pulls[1]["head"]["sha"] = C
+        before = list(self.app.writes)
+        with self.assertRaisesRegex(ContractError, "PR head moved after verification"):
+            self.manager.codex_merge(self.task_id, self.token, self.app, self.app.get)
+        task = self.manager.task(self.task_id)
+        self.assertEqual((task["phase"], task["output_commit"], task["verification"]), ("verifying", C, None))
+        self.assertEqual(self.app.writes, before)
+
+    def test_incomplete_or_outdated_merge_receipt_is_not_recorded(self):
+        self.ready()
+        receipt = {"accepted_commit": B, "merged_commit": C, "reviewer": "codex-bot[bot]", "merger": "codex-bot[bot]",
+                   "pr_url": self.app.pulls[1]["html_url"], "evidence": "Provider read"}
+        confirm = "contract_master.manager.github.confirm"
+        missing = {name: value for name, value in receipt.items() if name != "merger"}
+        for bad in (missing, dict(receipt, merger=""), dict(receipt, extra="field")):
+            with self.subTest(receipt=bad), mock.patch(confirm, return_value=bad):
+                self.refused("receipt is incomplete", self.manager.confirm_merge, self.app.get, receipt["pr_url"])
+        with mock.patch(confirm, return_value=dict(receipt, accepted_commit=C)):
+            self.refused("differs from currently verified", self.manager.confirm_merge, self.app.get, receipt["pr_url"])
+
+
 class CompleteTests(RefusalFixture):
     def ready(self):
         self.start(); self.implement()
@@ -270,6 +374,44 @@ class CompleteTests(RefusalFixture):
                              dict(evidence, **{field: value}))
 
 
+class RecoveryTests(RefusalFixture):
+    def test_release_and_supersede_need_settlement_evidence(self):
+        self.start()
+        self.refused("Positive Orca settlement evidence", self.manager.release, "")
+        self.refused("Settlement evidence required", self.manager.supersede, "")
+
+    def test_orca_receipt_must_be_complete_and_for_the_prepared_dispatch(self):
+        self.start()
+        self.manager.prepare_dispatch(self.task_id, self.token, self.runner)
+        receipt = {"run_id": "run", "orca_task_id": "orca-task", "dispatch_id": "dispatch", "status": "running",
+                   "request_id": self.manager.task(self.task_id)["dispatch_request_id"], "recovery": "Read it back"}
+        missing = {name: value for name, value in receipt.items() if name != "recovery"}
+        for bad in (missing, dict(receipt, recovery=""), dict(receipt, extra="field")):
+            with self.subTest(receipt=bad):
+                self.refused("Incomplete Orca authority receipt", self.manager.record_orca_receipt, bad)
+        self.refused("differs from prepared attempt", self.manager.record_orca_receipt,
+                     dict(receipt, request_id="another-request"))
+        self.manager.record_orca_receipt(self.task_id, self.token, receipt)
+
+    def test_supersede_needs_a_changed_and_complete_issue(self):
+        self.start()
+        self.refused("No material revision pending", self.manager.supersede, "Orca settled the Dispatch")
+        self.edit(needs_replan=True)
+        self.refused("Unchanged revision", self.manager.supersede, "Orca settled the Dispatch")
+        self.manager.invalidate_issue("issue-1", "Issue is incomplete")
+        self.refused("Clarify incomplete issue", self.manager.supersede, "Orca settled the Dispatch")
+
+    def test_handoff_must_describe_the_owned_task(self):
+        self.start()
+        good = self.handoff()
+        for changes in ({"task_id": "task-other"}, {"phase": "verifying"}, {"branch": "task/other"},
+                        {"workspace": str(self.root / "elsewhere")}):
+            with self.subTest(changes=changes):
+                self.refused("does not describe authoritative task", self.manager.handoff, dict(good, **changes))
+        self.refused("HANDOFF owner mismatch", self.manager.handoff, dict(good, owner="other"))
+        self.manager.handoff(self.task_id, self.token, good)
+
+
 class SettlementTests(RefusalFixture):
     def test_evidence_shape_is_judged_before_the_task(self):
         self.start()  # The issue is open, so valid evidence would be refused for that instead.
@@ -282,6 +424,13 @@ class SettlementTests(RefusalFixture):
                                   ("Only a task whose issue is closed", good)):
             with self.subTest(message=message):
                 self.refused(message, self.manager.settle_external, evidence, None)
+
+    def test_pr_of_another_repository_is_refused(self):
+        self.start()
+        self.edit(blocked="Issue is closed")
+        self.refused("PR must belong to the registered repository", self.manager.settle_external,
+                     {"task_id": self.task_id, "pr_url": "https://github.com/example/other/pull/1", "state": "merged",
+                      "actor": "person", "head_sha": B, "reason": "Merged by hand"}, None)
 
 
 if __name__ == "__main__":

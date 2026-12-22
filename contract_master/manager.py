@@ -28,6 +28,9 @@ def revision_of(issue):
 
 REQUIRED_CAPABILITIES = {"read_files", "edit_files", "execute_commands", "git", "structured_results"}
 MERGE_FIELDS = ("accepted_commit", "merged_commit", "reviewer", "merger", "pr_url")
+MAX_ATTEMPTS = 2  # implementation attempts per task; a rework verdict on the last one escalates
+# Why a closed issue's task is blocked. Stored tasks hold this text and `settle_external` needs it: never reword it.
+ISSUE_CLOSED = "Issue is closed"
 
 
 def queue_comment(db, key, identifier, body):
@@ -227,7 +230,7 @@ class Manager:
     def _hold_reason(self, db, issue):
         """Why the issue cannot start now, or None."""
         if issue["status"] != "open":
-            return "Issue is closed"
+            return ISSUE_CLOSED
         if issue["kind"] != "executable":
             return "Tracking parent"
         waiting = self._unmet(db, issue)
@@ -389,7 +392,7 @@ class Manager:
                 self._replaceable_simulation(task, live)
                 task.setdefault("replaced_simulated_requests", []).append(task["dispatch_request_id"])
             else:
-                if task["attempt"] >= 2:
+                if task["attempt"] >= MAX_ATTEMPTS:
                     raise ContractError("Implementation attempt limit reached")
                 task["attempt"] += 1
                 phases.advance(task, "implementing")
@@ -430,11 +433,12 @@ class Manager:
         return validate("task", result)
 
     @staticmethod
-    def _checks(task, checks, commit, require_pass=True):
+    def _checks(task, checks, commit):
+        """The report must cover exactly the required checks at this commit; failed ones are allowed."""
         ids = [c["id"] for c in checks]
         if len(ids) != len(set(ids)) or set(ids) != set(task["issue"]["required_checks"]):
             raise ContractError("Required check set differs")
-        if any(c["commit"] != commit or (require_pass and not c["passed"]) for c in checks):
+        if any(c["commit"] != commit for c in checks):
             raise ContractError("Checks must pass against exact recorded commit")
 
     def implementation(self, task_id, token, result):
@@ -447,7 +451,7 @@ class Manager:
             for path in result["changed_files"]:
                 if not within(path, task["issue"]["allowed_scope"]):
                     raise ContractError("Reported changes exceed allowed scope")
-            self._checks(task, result["tests"], result["output_commit"], require_pass=False)
+            self._checks(task, result["tests"], result["output_commit"])
             task.update(implementation=result, output_commit=result["output_commit"], verification=None)
             phases.advance(task, "verifying")
             Store.save(db, task)
@@ -490,7 +494,7 @@ class Manager:
             self._binding(task, result)
             if result["reviewed_commit"] != task["output_commit"]:
                 raise ContractError("Verification commit is stale")
-            self._checks(task, result["checks"], result["reviewed_commit"], require_pass=False)
+            self._checks(task, result["checks"], result["reviewed_commit"])
             criteria = [e["criterion"] for e in result["acceptance_evidence"]]
             if len(criteria) != len(set(criteria)) or set(criteria) != set(task["issue"]["acceptance_criteria"]):
                 raise ContractError("Every acceptance criterion needs independent evidence")
@@ -501,7 +505,7 @@ class Manager:
             if result["verdict"] == "pass":
                 phases.advance(task, "awaiting_review")
             else:
-                phases.advance(task, "rework" if task["attempt"] < 2 else "escalated")
+                phases.advance(task, "rework" if task["attempt"] < MAX_ATTEMPTS else "escalated")
             Store.save(db, task)
             queue_comment(db, task_id + ":verification:" + digest(result), task["issue"]["identifier"],
                     "VERIFICATION\n" + json.dumps(result, indent=2) + "\nNext phase: " + task["phase"])
@@ -718,7 +722,7 @@ class Manager:
         task = self._owned(db, task_id, token, "settle_external", allow_blocked=True)
         if evidence["task_id"] != task_id:
             raise ContractError("Settlement evidence names another task")
-        if task["blocked"] != "Issue is closed":
+        if task["blocked"] != ISSUE_CLOSED:
             raise ContractError("Only a task whose issue is closed can settle outside the manager")
         try:
             github.pr_number(task["policy"]["url"], evidence["pr_url"])
