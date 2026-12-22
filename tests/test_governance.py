@@ -611,6 +611,16 @@ class ChangedPathsTests(unittest.TestCase):
                 with self.assertRaises(ProviderError):
                     governance.changed_paths(self.declaring(count), files)
 
+    def test_a_list_as_long_as_github_returns_may_be_cut(self):
+        for limit, field, items, read in (
+                (3000, "changed_files", [{"filename": "a"}] * 3000, governance.changed_paths),
+                (250, "commits", [{"sha": A}] * 250, governance.pr_commits)):
+            with self.subTest(field=field):
+                with self.assertRaisesRegex(ProviderError, "Incomplete PR"):
+                    read(github.parse_pull(dict(pull(), **{field: limit})), items)
+                self.assertEqual(len(read(github.parse_pull(dict(pull(), **{field: limit - 1})), items[1:])),
+                                 limit - 1)
+
 
 class ReaderTests(unittest.TestCase):
     def test_registry_at_rejects_invalid_json(self):
@@ -1224,7 +1234,7 @@ class VerifyAndMergeTests(GovernanceFixture):
         self.verified()
         app = self.app()
         app.pulls[1]["base"]["ref"] = "release"
-        with self.assertRaises(ContractError):
+        with self.assertRaisesRegex(ContractError, "^PR target branch moved"):
             self.merge(app)
         self.assertEqual(app.writes, [])
         record = self.gov.get(KEY)
@@ -1887,6 +1897,19 @@ class MergeRefusalTests(GovernanceFixture):
                      lambda: self.gov.withdraw(KEY, C, "moved")):
             with self.assertRaisesRegex(ContractError, "Governance record head moved"):
                 step()
+
+    def test_a_head_moved_during_the_read_back_keeps_no_receipt(self):
+        self.verified()
+
+        def confirm(*_):
+            self.edit(head_sha=C)
+            return {"accepted_commit": A}
+
+        with mock.patch("contract_master.governance.github.confirm", side_effect=confirm):
+            with self.assertRaisesRegex(ContractError, "Governance record head moved"):
+                self.gov.recover(KEY, self.app().get)
+        record = self.gov.get(KEY)
+        self.assertEqual((record["phase"], record["merge_receipt"]), ("awaiting_merge", None))
 
     def test_only_a_record_awaiting_merge_is_recovered(self):
         self.intake()

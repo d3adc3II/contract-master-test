@@ -19,10 +19,10 @@ Behaviour does not change: same phases, refusal texts, order of gates and provid
 Public names and signatures stay.
 
 - `_Reading` holds what one scan read about a PR and the policy it is judged by. `intake`
-  builds it; `_closed` and `_judged` return the record to save, or the old one unchanged.
+  builds it; `_closed_record` and `_open_record` return what to save, or the old one unchanged.
 - `_eligibility` asks four questions in the old order: the PR (`_pull_refusal`), Renovate's
   commits (`_renovate_refusal`), the paths (`_path_refusal`), the registry (`_current_changes`).
-- `policy` and the provider lists share their rules: `_listed`, `_is_text`, `_is_whole`.
+- `policy` checks its four lists with `_listed`; the two provider lists share `_is_whole`.
 - `verify` keeps the phase changes; `_check_evidence` and `_check_verdict` judge the result.
 - `merge` stays one visible sequence of gates (D3S-291). Only the bodies of single gates moved
   out. `_GovernanceMergeHooks.authorize` owns the check before each provider write; it replaces

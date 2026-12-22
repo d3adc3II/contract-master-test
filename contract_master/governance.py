@@ -36,7 +36,7 @@ RENOVATE_BRANCH = "renovate/"
 # GitHub's own committer account for commits an App creates through the API.
 GITHUB_COMMITTER = "web-flow"
 MAX_PR_COMMITS = 250  # GitHub lists no more than this for one PR
-MAX_PR_FILES = 3000
+MAX_PR_FILES = 3000  # nor more files than this
 
 # What one scan read about a PR, with the registered policy it is judged by.
 _Reading = collections.namedtuple("_Reading", (
@@ -536,12 +536,13 @@ class Governance:
                 if old["phase"] == "escalated":
                     self._observe_escalated(db, old, pull, base_sha)
                 return old
-            record = self._closed(reading, old) if pull.state == "closed" else self._judged(reading, old)
+            closed = pull.state == "closed"
+            record = self._closed_record(reading, old) if closed else self._open_record(reading, old)
             if record is not old:
                 self._save(db, record)
             return record
 
-    def _closed(self, reading, old):
+    def _closed_record(self, reading, old):
         """The record of a closed PR; `old` itself when it must stay as it is."""
         before, merged = old or {}, reading.pull.merged
         reason, state = (("Merged outside the governance path", "merged") if merged else ("PR is closed", "closed"))
@@ -557,7 +558,7 @@ class Governance:
         record.update(closed_at=self.clock(), closed_state=state)
         return record
 
-    def _judged(self, reading, old):
+    def _open_record(self, reading, old):
         """The record of an open PR; `old` itself when its head and base are already under review."""
         reason, changes = self._eligibility(reading)
         if reason:
