@@ -248,6 +248,12 @@ class IntakeTests(GovernanceFixture):
         self.assertEqual(closed["verification"], record["verification"])
         self.assertEqual(closed["merge_steps"], record["merge_steps"])
 
+    def test_a_merged_pr_with_recorded_merge_steps_stays_under_review(self):
+        record = self.intake()
+        self.gov._step(KEY, A, "check", A)
+        merged = self.intake(pull=pull(state="closed", merged=True, merged_at="2026-11-01T00:00:00Z"))
+        self.assertEqual(merged, dict(record, merge_steps={"check": A}))
+
     def test_closed_unmerged_keeps_evidence(self):
         self.verified()
         record = self.gov.get(KEY)
@@ -604,6 +610,16 @@ class ChangedPathsTests(unittest.TestCase):
             with self.subTest(count=count, files=files):
                 with self.assertRaises(ProviderError):
                     governance.changed_paths(self.declaring(count), files)
+
+    def test_a_list_as_long_as_github_returns_may_be_cut(self):
+        for limit, field, items, read in (
+                (3000, "changed_files", [{"filename": "a"}] * 3000, governance.changed_paths),
+                (250, "commits", [{"sha": A}] * 250, governance.pr_commits)):
+            with self.subTest(field=field):
+                with self.assertRaisesRegex(ProviderError, "Incomplete PR"):
+                    read(github.parse_pull(dict(pull(), **{field: limit})), items)
+                self.assertEqual(len(read(github.parse_pull(dict(pull(), **{field: limit - 1})), items[1:])),
+                                 limit - 1)
 
 
 class ReaderTests(unittest.TestCase):
@@ -1218,7 +1234,7 @@ class VerifyAndMergeTests(GovernanceFixture):
         self.verified()
         app = self.app()
         app.pulls[1]["base"]["ref"] = "release"
-        with self.assertRaises(ContractError):
+        with self.assertRaisesRegex(ContractError, "^PR target branch moved"):
             self.merge(app)
         self.assertEqual(app.writes, [])
         record = self.gov.get(KEY)
@@ -1674,6 +1690,231 @@ class VerifyAndMergeTests(GovernanceFixture):
         with self.assertRaises(ContractError):
             review_merge(governance.Governance(self.store, unaudited, self.clock, lease=self.lease,
                                                checkout=FakeCheckout(B)), arguments)
+
+
+class PolicyRefusalTests(unittest.TestCase):
+    """Each malformed review block is refused by name; readiness shows these texts to the owner."""
+
+    def refused(self, text, registry_value):
+        with self.assertRaises(ContractError) as caught:
+            governance.policy(registry_value, "example/repo")
+        self.assertEqual(str(caught.exception), text)
+
+    def test_missing_block(self):
+        value = registry()
+        del value["repositories"]["example/repo"]["governance_review"]
+        self.refused("Repository example/repo has no governance_review or dependency_review block", value)
+        self.refused("Repository example/repo is not registered", {"repositories": {}})
+
+    def test_block_that_is_not_an_object(self):
+        value = registry()
+        value["repositories"]["example/repo"]["governance_review"] = ["enabled"]
+        self.refused("Governance block for example/repo is not an object", value)
+
+    def test_malformed_fields(self):
+        block, author = "Governance block for example/repo needs ", "Governance author for example/repo needs "
+        person = {"login": "person", "type": "User"}
+        cases = [("enabled", "yes", "Governance review is disabled for example/repo"),
+                 ("checks", ["nope"], "Governance check nope is not registered for example/repo"),
+                 ("allowed_paths", ["docs", "/etc"], "Governance allowed path for example/repo is invalid: "
+                                                     "Expected a normalized repository-relative path")]
+        cases += [(field, bad, block + field) for field in ("authors", "allowed_paths", "registry_fields", "checks")
+                  for bad in (None, "docs", [], {})]
+        cases += [("registry_fields", bad, block + "registry_fields") for bad in (["checks", ""], ["checks", 3])]
+        cases += [("authors", [person, bad], author + "login and type")
+                  for bad in ("person", {"login": "person"}, {"type": "User"}, {"login": "", "type": "User"},
+                              {"login": "person", "type": ""}, {"login": 3, "type": "User"})]
+        for field, bad, text in cases:
+            with self.subTest(field=field, bad=bad):
+                value = registry()
+                value["repositories"]["example/repo"]["governance_review"][field] = bad
+                self.refused(text, value)
+
+    def test_the_first_problem_is_named(self):
+        value = registry()
+        value["repositories"]["example/repo"]["governance_review"].update(
+            allowed_paths=[], registry_fields=[], checks=[])
+        self.refused("Governance block for example/repo needs allowed_paths", value)
+
+
+class RegistryChangeTests(unittest.TestCase):
+    def test_a_removed_repository_needs_a_human_merge(self):
+        head = scan_registry()
+        del head["repositories"]["d3-corp/corp-integrated-dashboard"]
+        with self.assertRaisesRegex(ContractError, "removed repository d3-corp/corp-integrated-dashboard"):
+            governance.registry_changes(scan_registry(), head, ["checks"])
+
+    def test_changes_are_sorted_and_an_added_or_removed_field_counts(self):
+        base, head = scan_registry(), scan_registry()
+        head["repositories"]["example/repo"]["documentation_entrypoints"] = ["README.md"]
+        del head["repositories"]["d3-corp/corp-integrated-dashboard"]["allowed_scope"]
+        changes = governance.registry_changes(base, head, ["documentation_entrypoints", "allowed_scope"])
+        self.assertEqual(changes, [
+            {"repo": "d3-corp/corp-integrated-dashboard", "field": "allowed_scope",
+             "before": ["README.md", "docs"], "after": None},
+            {"repo": "example/repo", "field": "documentation_entrypoints", "before": None, "after": ["README.md"]}])
+        self.assertIn("Registry change to example/repo.documentation_entrypoints is justified and consistent: "
+                      '{"after": ["README.md"], "before": null}', governance.criteria(["a"], changes, ["unit"]))
+
+
+class EligibilityRefusalTests(GovernanceFixture):
+    def test_the_merge_app_cannot_author(self):
+        bot = {"login": "codex-bot[bot]", "type": "Bot"}
+        self.registry["repositories"]["example/repo"]["governance_review"]["authors"].append(bot)
+        record = self.intake(pull=pull(author=(bot["login"], bot["type"])))
+        self.assertEqual((record["phase"], record["reason"]),
+                         ("ineligible", "The merge App cannot author a governance PR"))
+
+    def test_an_unsafe_path_is_ineligible(self):
+        record = self.intake(files=["docs/knowledge/../../x"])
+        self.assertEqual((record["phase"], record["reason"]),
+                         ("ineligible", "Expected a normalized repository-relative path"))
+
+    def test_a_missing_merge_base_registry_is_ineligible(self):
+        record = self.intake(files=["config/registry.json"], head_registry=self.registry)
+        self.assertEqual((record["phase"], record["reason"]), ("ineligible", "Merge-base registry unavailable"))
+
+    def test_the_first_refusal_wins(self):
+        everything = pull(draft=True, base="develop", repo="someone/fork", author=("stranger", "User"))
+        steps = [(dict(everything, labels=[{"name": "owner-merge"}]), "Owner merges this PR"),
+                 (everything, "Draft PR"),
+                 (dict(everything, draft=False), "Base ref is not the registered base branch"),
+                 (dict(everything, draft=False, base={"ref": "main"}), "Fork PRs are not eligible"),
+                 (pull(author=("stranger", "User")), "Author not allowed"),
+                 (pull(), "Changed file is outside the governance allowed paths: README.md")]
+        for value, reason in steps:
+            with self.subTest(reason=reason):
+                self.assertEqual(self.intake(pull=value, files=["README.md", "config/registry.json"])["reason"], reason)
+
+
+class VerifyRefusalTests(GovernanceFixture):
+    def test_evidence_that_does_not_fit_the_record_is_refused(self):
+        record = self.intake()
+        good = self.evidence(record)
+        criterion, check = good["acceptance_evidence"][0], good["checks"][0]
+        cases = [
+            ({"key": "example/repo#2"}, "Verification key differs from the record"),
+            ({"head_sha": C}, "Verification head or base is stale"),
+            ({"base_sha": C}, "Verification head or base is stale"),
+            ({"acceptance_evidence": good["acceptance_evidence"] + [dict(criterion, evidence="again")]},
+             "Every governance criterion needs evidence"),
+            ({"checks": [dict(check, id="other")]}, "Governance check set differs"),
+            ({"checks": [check, dict(check, evidence="again")]}, "Governance check set differs"),
+            ({"checks": [dict(check, commit=C)]}, "Checks must run against the exact head"),
+            ({"checks": [dict(check, passed=False)]}, "Passing verdict conflicts with evidence"),
+            ({"acceptance_evidence": [dict(item, passed=False) for item in good["acceptance_evidence"]]},
+             "Passing verdict conflicts with evidence"),
+            ({"corrections": ["Fix it"]}, "Passing verdict conflicts with evidence"),
+            ({"verdict": "changes"}, "Change verdict needs actionable corrections"),
+        ]
+        for changes, text in cases:
+            with self.subTest(text=text, changes=sorted(changes)):
+                with self.assertRaises(ContractError) as caught:
+                    self.gov.verify(KEY, dict(good, **changes))
+                self.assertEqual(str(caught.exception), text)
+        self.assertEqual(self.gov.get(KEY), record)
+        with self.assertRaisesRegex(ContractError, "Unknown governance record"):
+            self.gov.verify("example/repo#9", good)
+
+
+class MergeRefusalTests(GovernanceFixture):
+    """What `merge` refuses before, and again right before, each provider write."""
+
+    def edit(self, **changes):
+        with self.store.transaction() as db:
+            record = dict(json.loads(db.execute("SELECT data FROM pr_reviews").fetchone()[0]), **changes)
+            db.execute("INSERT OR REPLACE INTO pr_reviews VALUES(?,?)", (KEY, json.dumps(record)))
+
+    def merge_while(self, act, on="/check-runs"):
+        """Merge while `act` happens during the first read whose path contains `on`."""
+        app, pending = self.app(), [act]
+        original = app.get
+
+        def get(path):
+            if on in path and pending:
+                pending.pop()(app)
+            return original(path)
+
+        app.get = get
+        with self.assertRaises(ContractError) as caught:
+            self.merge(app)
+        self.assertEqual(app.writes, [])
+        return str(caught.exception), self.gov.get(KEY)
+
+    def test_unknown_record_and_missing_verification(self):
+        with self.assertRaisesRegex(ContractError, "Unknown governance record"):
+            self.merge(self.app())
+        good = self.verified()["verification"]
+        for bad in (None, dict(good, verdict="changes"), dict(good, head_sha=C)):
+            with self.subTest(verification=bad and (bad["verdict"], bad["head_sha"])):
+                self.edit(verification=bad)
+                app = self.app()
+                with self.assertRaisesRegex(ContractError, "Passing governance verification of the head is required"):
+                    self.merge(app)
+                self.assertEqual(app.writes, [])
+
+    def test_veto_before_a_write_escalates(self):
+        self.verified()
+        veto = {"user": {"login": "person", "type": "User"}, "state": "CHANGES_REQUESTED", "commit_id": A}
+        error, record = self.merge_while(lambda app: app.review_list.append(veto))
+        self.assertEqual(error, "A human requested changes; escalate instead of merging")
+        self.assertEqual((record["phase"], record["reason"]), ("escalated", "A human requested changes"))
+
+    def test_base_move_before_a_write_resets(self):
+        self.verified()
+        error, record = self.merge_while(lambda app: setattr(app, "base_tip", C))
+        self.assertEqual(error, "PR base moved; verify again")
+        self.assertEqual((record["phase"], record["verification"], record["merge_steps"]), ("verifying", None, {}))
+
+    def test_head_move_before_a_write_resets(self):
+        self.verified()
+        error, record = self.merge_while(lambda app: app.pulls[1]["head"].update(sha=C))
+        self.assertEqual(error, "PR head or target branch moved; scan and verify again")
+        self.assertEqual((record["phase"], record["verification"], record["merge_steps"]), ("verifying", None, {}))
+
+    def test_a_record_withdrawn_during_the_reads_stops_the_write(self):
+        self.verified()
+        error, record = self.merge_while(lambda app: self.edit(phase="ineligible"))
+        self.assertEqual(error, "Governance record is not awaiting merge")
+        self.assertEqual(record["phase"], "ineligible")
+
+    def test_a_record_withdrawn_after_the_intent_stops_the_write(self):
+        self.verified()
+        original = self.gov._intent
+
+        def intent(key, head, step):
+            original(key, head, step)
+            self.edit(phase="ineligible")
+
+        self.gov._intent = intent
+        error, record = self.merge_while(lambda app: None)
+        self.assertEqual(error, "Governance authorization changed before provider write")
+        self.assertEqual(record["merge_steps"], {"intent": "check:" + A})
+
+    def test_a_moved_record_head_refuses_every_step(self):
+        self.verified()
+        for step in (lambda: self.gov._step(KEY, C, "check", C), lambda: self.gov._intent(KEY, C, "check"),
+                     lambda: self.gov.withdraw(KEY, C, "moved")):
+            with self.assertRaisesRegex(ContractError, "Governance record head moved"):
+                step()
+
+    def test_a_head_moved_during_the_read_back_keeps_no_receipt(self):
+        self.verified()
+
+        def confirm(*_):
+            self.edit(head_sha=C)
+            return {"accepted_commit": A}
+
+        with mock.patch("contract_master.governance.github.confirm", side_effect=confirm):
+            with self.assertRaisesRegex(ContractError, "Governance record head moved"):
+                self.gov.recover(KEY, self.app().get)
+        record = self.gov.get(KEY)
+        self.assertEqual((record["phase"], record["merge_receipt"]), ("awaiting_merge", None))
+
+    def test_only_a_record_awaiting_merge_is_recovered(self):
+        self.intake()
+        with self.assertRaisesRegex(ContractError, "Only a record awaiting merge can be recovered"):
+            self.gov.recover(KEY, self.app().get)
 
 
 class CheckoutTests(unittest.TestCase):
