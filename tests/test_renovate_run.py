@@ -1,6 +1,7 @@
 """scripts/renovate_run.py: one Renovate run per organization, dashboards only (D3S-190)."""
 import contextlib
 import copy
+import http.client
 import importlib.util
 import io
 import json
@@ -12,6 +13,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from contract_master import github_app
 from contract_master.contracts import ROOT, ProviderError
 
 SPEC = importlib.util.spec_from_file_location("renovate_run", ROOT / "scripts/renovate_run.py")
@@ -388,6 +390,48 @@ class RenovateRunTests(unittest.TestCase):
         self.assertIn("one: ", report["errors"][0])
         self.assertEqual(report["repositories"]["two/c"]["problems"], [])
         self.assertIn("did not finish", self.problems(report, "one/a"))
+
+    def answering(self, method, part, **response):
+        """The stand-in GitHub, except that requests with `part` in their path really go through `github_app.http`."""
+        def http(asked, path, body=None, auth=None):
+            if (asked, part in path) != (method, True):
+                return self.world.http(asked, path, body, auth)
+            with mock.patch("urllib.request.urlopen") as urlopen:
+                urlopen.return_value.__enter__.return_value.read.configure_mock(**response)
+                return github_app.http(asked, path, body, auth)
+        return renovate.run_all(CONFIG, True, self.logs, pull_requests=True, http=http, run=self.world.podman,
+                                key_reader=lambda reference: b"key", signer=lambda data, key: b"signature")
+
+    UNREADABLE_ANSWERS = {"not JSON": {"return_value": b"<html>" + TOKEN.encode()},
+                          "not text": {"return_value": b"\xff\xfe\xfa"},
+                          "not an object": {"return_value": json.dumps([TOKEN]).encode()},
+                          "cut off": {"side_effect": http.client.IncompleteRead(TOKEN.encode())}}
+
+    def test_an_unreadable_token_answer_fails_only_that_organization(self):
+        for name, response in self.UNREADABLE_ANSWERS.items():
+            with self.subTest(name):
+                self.world.runs = []
+                report = self.answering("POST", "/11/", **response)
+                self.assertFalse(report["ok"])
+                self.assertEqual([error.split(": ")[0] for error in report["errors"]], ["one", "one-pr"])
+                self.assertIn("could not read GitHub's answer to the token request", report["errors"][0])
+                self.assertNotIn(TOKEN, json.dumps(report))
+                self.assertIn("did not finish", self.problems(report, "one/a"))
+                self.assertEqual(report["repositories"]["two/c"]["problems"], [])
+                self.assertEqual([argv[argv.index("--name") + 1] for argv, _ in self.world.runs], ["renovate-two"])
+
+    def test_an_unreadable_answer_about_a_repository_fails_only_that_repository(self):
+        for part, repo, what in (("/one/a/issues", "one/a", "issues"), ("/one/b/pulls", "one/b", "pull requests")):
+            for name, response in self.UNREADABLE_ANSWERS.items():
+                with self.subTest(name, part=part):
+                    report = self.answering("GET", part, **response)
+                    self.assertIn("could not read its " + what, self.problems(report, repo))
+                    failed = [name for name, row in report["repositories"].items() if row["problems"]]
+                    self.assertEqual(failed, [repo])
+
+    def test_a_refused_token_keeps_githubs_reason(self):
+        self.world.refuse = 11
+        self.assertIn("one: GitHub write failed (404): Not Found", self.run_all()["errors"])
 
     def test_timeout_removes_the_container_and_keeps_the_partial_log(self):
         self.world.raises["one"] = subprocess.TimeoutExpired("podman", 1, output=finished("one/a").encode())

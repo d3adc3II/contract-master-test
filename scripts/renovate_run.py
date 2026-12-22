@@ -17,6 +17,7 @@ import json
 import os
 import subprocess
 import sys
+from http.client import HTTPException
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -32,7 +33,7 @@ BRANCH = "renovate/"
 MAX_PULL_PAGES = 10  # 1000 open pull requests; more fails that repository instead of judging part of them
 NO_CONFIG = "disabled-no-config"
 WARN, ERROR = 40, 50
-UNREADABLE = (ProviderError, KeyError, TypeError, ValueError, AttributeError)
+UNREADABLE = (ProviderError, HTTPException, KeyError, TypeError, ValueError, AttributeError)
 
 
 def mint(app, installation_id, repos, live, pull_requests, http, key_reader, signer):
@@ -46,7 +47,12 @@ def mint(app, installation_id, repos, live, pull_requests, http, key_reader, sig
         permissions["statuses"] = code
     body = {"repositories": repos, "permissions": permissions}
     path = "/app/installations/" + str(installation_id) + "/access_tokens"
-    token = http("POST", path, body, "Bearer " + assertion).get("token")
+    try:
+        token = http("POST", path, body, "Bearer " + assertion).get("token")
+    except ProviderError:
+        raise
+    except UNREADABLE as exc:
+        raise ProviderError("could not read GitHub's answer to the token request: " + type(exc).__name__) from None
     if not token:
         raise ProviderError("GitHub did not return an installation token")
     return token
