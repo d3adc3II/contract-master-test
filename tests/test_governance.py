@@ -1898,6 +1898,30 @@ class MergeRefusalTests(GovernanceFixture):
             with self.assertRaisesRegex(ContractError, "Governance record head moved"):
                 step()
 
+    def test_an_unknown_record_refuses_every_step_and_is_not_created(self):
+        for step in (lambda: self.gov._step(KEY, A, "check", A), lambda: self.gov._intent(KEY, A, "check"),
+                     lambda: self.gov.withdraw(KEY, A, "unknown")):
+            with self.assertRaisesRegex(ContractError, "Governance record head moved"):
+                step()
+        self.assertEqual(self.gov.list(), [])
+
+    def test_an_intent_outside_awaiting_merge_saves_nothing(self):
+        record = self.intake()
+        with self.assertRaisesRegex(ContractError, "Governance record is not awaiting merge"):
+            self.gov._intent(KEY, A, "check")
+        self.assertEqual(self.gov.get(KEY), record)
+
+    def test_an_edit_is_saved_at_the_end_and_dropped_when_it_raises(self):
+        self.verified()
+        with self.gov._edit(KEY, A) as record:
+            record["reason"] = "kept"
+        self.assertEqual(self.gov.get(KEY)["reason"], "kept")
+        with self.assertRaisesRegex(ContractError, "stop"):
+            with self.gov._edit(KEY, A) as record:
+                record["reason"] = "dropped"
+                raise ContractError("stop")
+        self.assertEqual(self.gov.get(KEY)["reason"], "kept")
+
     def test_a_head_moved_during_the_read_back_keeps_no_receipt(self):
         self.verified()
 

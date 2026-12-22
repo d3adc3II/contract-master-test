@@ -595,34 +595,35 @@ class Governance:
             self._save(db, record)
             return record
 
-    def _step(self, key, head, step, value):
+    @contextmanager
+    def _edit(self, key, head):
+        """Change the record at the expected `head`: saved when the block ends, dropped when it raises.
+
+        Merge steps, resets, `withdraw` and the receipt all go through here, so none can touch a record
+        whose head has moved. A new write bound to a head belongs here too."""
         with self.store.transaction() as db:
             record = self._load(db, key)
             if not record or record["head_sha"] != head:
                 raise ContractError("Governance record head moved")
+            yield record
+            self._save(db, record)
+
+    def _step(self, key, head, step, value):
+        with self._edit(key, head) as record:
             steps = record.setdefault("merge_steps", {})
             steps[step] = value
             if step == "merged":
                 steps.pop("waiting", None)  # an earlier wait was resolved before this merge
-            self._save(db, record)
 
     def _intent(self, key, head, step):
-        with self.store.transaction() as db:
-            record = self._load(db, key)
-            if not record or record["head_sha"] != head:
-                raise ContractError("Governance record head moved")
+        with self._edit(key, head) as record:
             if record["phase"] != "awaiting_merge":
                 raise ContractError("Governance record is not awaiting merge")
             record.setdefault("merge_steps", {})["intent"] = step + ":" + head
-            self._save(db, record)
 
     def _mutate(self, key, head, updates):
-        with self.store.transaction() as db:
-            record = self._load(db, key)
-            if not record or record["head_sha"] != head:
-                raise ContractError("Governance record head moved")
+        with self._edit(key, head) as record:
             record.update(updates)
-            self._save(db, record)
 
     def _reset(self, key, head):
         self._mutate(key, head, {"phase": "verifying", "verification": None, "merge_steps": {}})
@@ -632,14 +633,10 @@ class Governance:
         key, head = record["key"], record["head_sha"]
         receipt = github.confirm(github.RepoReads(repo.get("url"), get), record["url"], head,
                                  repo.get("merge_identity"))
-        with self.store.transaction() as db:
-            record = self._load(db, key)
-            if not record or record["head_sha"] != head:
-                raise ContractError("Governance record head moved")
+        with self._edit(key, head) as record:
             record["merge_receipt"] = receipt
             record["phase"] = "merged"
-            self._save(db, record)
-            return record
+        return record
 
     def _recover_or_refuse(self, record, repo, get, refusal):
         """Read back a merge GitHub already made; if none happened, raise the original refusal."""
