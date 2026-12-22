@@ -10,6 +10,7 @@ import stat
 import subprocess
 import tempfile
 import unittest
+import urllib.error
 from pathlib import Path
 from unittest import mock
 
@@ -43,6 +44,13 @@ def line(repo, msg="Repository finished", level=30, **extra):
 
 def finished(*repos, result="done"):
     return "\n".join(line(repo, result=result) for repo in repos)
+
+
+class Reset(io.BytesIO):
+    """The body of a refusal whose connection drops while it is read."""
+
+    def read(self, *_):
+        raise ConnectionResetError("reset by peer")
 
 
 class World:
@@ -391,12 +399,13 @@ class RenovateRunTests(unittest.TestCase):
         self.assertEqual(report["repositories"]["two/c"]["problems"], [])
         self.assertIn("did not finish", self.problems(report, "one/a"))
 
-    def answering(self, method, part, **response):
+    def answering(self, method, part, refusal=None, **response):
         """The stand-in GitHub, except that requests with `part` in their path really go through `github_app.http`."""
         def http(asked, path, body=None, auth=None):
             if (asked, part in path) != (method, True):
                 return self.world.http(asked, path, body, auth)
             with mock.patch("urllib.request.urlopen") as urlopen:
+                urlopen.side_effect = refusal
                 urlopen.return_value.__enter__.return_value.read.configure_mock(**response)
                 return github_app.http(asked, path, body, auth)
         return renovate.run_all(CONFIG, True, self.logs, pull_requests=True, http=http, run=self.world.podman,
@@ -405,10 +414,13 @@ class RenovateRunTests(unittest.TestCase):
     UNREADABLE_ANSWERS = {"not JSON": {"return_value": b"<html>" + TOKEN.encode()},
                           "not text": {"return_value": b"\xff\xfe\xfa"},
                           "not an object": {"return_value": json.dumps([TOKEN]).encode()},
-                          "cut off": {"side_effect": http.client.IncompleteRead(TOKEN.encode())}}
+                          "cut off": {"side_effect": http.client.IncompleteRead(TOKEN.encode())},
+                          "refused, then cut off": {"refusal": urllib.error.HTTPError("url", 502, "Bad Gateway", {},
+                                                                                      Reset())}}
 
     def test_an_unreadable_token_answer_fails_only_that_organization(self):
-        for name, response in self.UNREADABLE_ANSWERS.items():
+        quoted = {"error that quotes the answer": {"side_effect": ValueError("bad answer: " + TOKEN)}}
+        for name, response in {**self.UNREADABLE_ANSWERS, **quoted}.items():
             with self.subTest(name):
                 self.world.runs = []
                 report = self.answering("POST", "/11/", **response)
@@ -426,6 +438,7 @@ class RenovateRunTests(unittest.TestCase):
                 with self.subTest(name, part=part):
                     report = self.answering("GET", part, **response)
                     self.assertIn("could not read its " + what, self.problems(report, repo))
+                    self.assertNotIn(TOKEN, json.dumps(report))
                     failed = [name for name, row in report["repositories"].items() if row["problems"]]
                     self.assertEqual(failed, [repo])
 

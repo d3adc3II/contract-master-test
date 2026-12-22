@@ -33,7 +33,7 @@ BRANCH = "renovate/"
 MAX_PULL_PAGES = 10  # 1000 open pull requests; more fails that repository instead of judging part of them
 NO_CONFIG = "disabled-no-config"
 WARN, ERROR = 40, 50
-UNREADABLE = (ProviderError, HTTPException, KeyError, TypeError, ValueError, AttributeError)
+UNREADABLE = (ProviderError, OSError, HTTPException, KeyError, TypeError, ValueError, AttributeError)
 
 
 def mint(app, installation_id, repos, live, pull_requests, http, key_reader, signer):
