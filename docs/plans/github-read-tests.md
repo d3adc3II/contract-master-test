@@ -22,14 +22,16 @@ those reads in one module. Its structure needs no change; its protection had gap
 Behaviour does not change: same reads, results and refusal texts.
 
 - `tests/test_github_reads.py` covers the refusals and conditions above.
+- The page-cap tests stop a read that ignores the cap. Before, such a read filled the machine's memory
+  instead of failing its test.
 - `Reviews` holds the rules for approval and veto itself; the three helpers are gone.
 
 ## Rejected
 
 - **Splitting the file by feature.** D3S-289 joined the reads so that paging and the meaning of a
   PR exist once.
-- **One helper for "a full commit ID".** Four files check it, each with its own error; joining them
-  touches modules this change does not need.
+- **One helper for "a full commit ID".** Three modules refuse anything else, each with its own error;
+  joining them touches modules this change does not need.
 
 ## Not in this change
 

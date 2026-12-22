@@ -85,6 +85,19 @@ def pages(items, size=100):
     return answer
 
 
+class Endless:
+    """A GitHub whose lists never end. It stops a read that ignores the page cap, which would otherwise
+    fill the machine's memory instead of failing its test."""
+    def __init__(self, answer):
+        self.answer, self.calls = answer, []
+
+    def __call__(self, path):
+        self.calls.append(path)
+        if len(self.calls) > 5:
+            raise AssertionError("read past the page cap")
+        return self.answer(path)
+
+
 class PagingTests(unittest.TestCase):
     def test_reads_every_page_until_a_short_page(self):
         replies = [pull_json(number=n) for n in range(1, 151)]
@@ -109,28 +122,19 @@ class PagingTests(unittest.TestCase):
         }
         for name, (read, page) in reads_of.items():
             with self.subTest(read=name):
-                asked = []
-
-                def get(path):
-                    asked.append(path)
-                    return page
+                get = Endless(lambda path: page)
                 with unittest.mock.patch.object(github, "MAX_PAGES", 2):
                     with self.assertRaises(ProviderError):
                         read(github.RepoReads(REPO, get))
-                self.assertEqual(len(asked), 2)
+                self.assertEqual(len(get.calls), 2)
 
     def test_commit_statuses_refuse_after_the_page_cap(self):
-        asked = []
-
-        def get(path):
-            asked.append(path)
-            if "/check-runs" in path:
-                return {"check_runs": []}
-            return {"statuses": [{"context": "ci", "state": "success"}] * 100}
+        get = Endless(lambda path: {"check_runs": []} if "/check-runs" in path
+                      else {"statuses": [{"context": "ci", "state": "success"}] * 100})
         with unittest.mock.patch.object(github, "MAX_PAGES", 2):
             with self.assertRaises(ProviderError):
                 github.RepoReads(REPO, get).checks(B)
-        self.assertEqual(len([path for path in asked if "/status?" in path]), 2)
+        self.assertEqual(len([path for path in get.calls if "/status?" in path]), 2)
 
     def test_a_list_reply_that_is_not_a_list_is_refused(self):
         with self.assertRaises(ProviderError):
@@ -168,8 +172,9 @@ class ReviewsTests(unittest.TestCase):
         self.assertFalse(self.reviews(review("other[bot]", "Bot", "CHANGES_REQUESTED")).veto)
 
     def test_unreadable_reviews_are_refused(self):
-        with self.assertRaises(ProviderError):
-            self.reviews({"state": "APPROVED"})
+        for entry in ({"state": "APPROVED"}, {"state": "APPROVED", "user": None}, "bad"):
+            with self.subTest(entry=entry), self.assertRaises(ProviderError):
+                self.reviews(entry)
 
 
 def run(id_, name, status="completed", conclusion="success"):
@@ -204,8 +209,8 @@ class ChecksTests(unittest.TestCase):
             with self.subTest(ids=[item["id"] for item in runs]):
                 self.assertEqual(self.checks(runs, []), {"pending": [], "failed": []})
 
-    def test_every_conclusion_that_blocks_a_merge_counts_as_failed(self):
-        # A blocking conclusion missing from the list would make the merge routine wait forever, not stop.
+    def test_each_failed_conclusion_counts_as_failed(self):
+        # Without one of them, the merge routine would answer "waiting" every turn instead of stopping.
         for conclusion, failed in (("failure", ["tests"]), ("cancelled", ["tests"]), ("timed_out", ["tests"]),
                                    ("action_required", ["tests"]), ("startup_failure", ["tests"]),
                                    ("success", []), ("neutral", []), ("skipped", [])):
@@ -231,7 +236,7 @@ class ChecksTests(unittest.TestCase):
 
 
 class CommitReadTests(unittest.TestCase):
-    """Reads of files and commits: an answer that cannot be trusted is refused, never passed on."""
+    """Reads of files, comparisons and a commit's PRs, and the replies they refuse."""
 
     def answer(self, path, value):
         return github.RepoReads(REPO, Paths({"repos/example/repo" + path: value}))
@@ -258,7 +263,7 @@ class CommitReadTests(unittest.TestCase):
     def test_commit_pulls_are_pulls_or_refused(self):
         path = "/commits/" + A + "/pulls"
         self.assertEqual([pull.number for pull in self.answer(path, [pull_json()]).commit_pulls(A)], [7])
-        for value in ({}, {"message": "bad"}, [{}]):  # an empty answer is not "no PRs"
+        for value in ({}, {"message": "bad"}, [{}]):  # `{}` is not a list without PRs
             with self.subTest(value=value), self.assertRaises(ProviderError):
                 self.answer(path, value).commit_pulls(A)
 
@@ -293,7 +298,7 @@ class AppReadTests(unittest.TestCase):
         self.assertIsNone(github.RepoReads(REPO, Paths({path: []})).pull_for_branch("task/x"))
 
     def test_comments_are_their_bodies_across_pages(self):
-        replies = [{"body": "note " + str(n)} for n in range(120)] + [{"body": None}]
+        replies = [{"body": "note " + str(n)} for n in range(119)] + ["bad", {"body": None}]
         get = Paths({"repos/example/repo/issues/7/comments?per_page=100&page=1": pages(replies),
                      "repos/example/repo/issues/7/comments?per_page=100&page=2": pages(replies)})
         bodies = github.RepoReads(REPO, get).comments(7)

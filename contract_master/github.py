@@ -176,8 +176,8 @@ class RepoReads:
 
 
 class Reviews:
-    """A PR's reviews, judged by each reviewer's latest decision: a later dismissal or change request
-    replaces an approval, and a comment replaces nothing."""
+    """A PR's reviews, judged by each reviewer's latest decision: each review replaces that
+    reviewer's earlier one, except a comment, which replaces nothing."""
 
     def __init__(self, reviews):
         self._latest = {}
