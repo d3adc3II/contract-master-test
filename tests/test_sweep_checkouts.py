@@ -261,6 +261,27 @@ class SweepTests(unittest.TestCase):
         self.remote = edit_meanwhile
         self.assert_kept(path, "uncommitted")
 
+    def test_a_commit_fetched_during_the_github_check_is_kept(self):
+        path, other = self.checkout(), self.clone(self.base / "other")
+        head = self.commit(other)
+
+        def fetch_meanwhile(slug):
+            git(path, "fetch", "-q", str(other), head)
+            return str(self.github)
+
+        self.remote = fetch_meanwhile
+        self.assert_kept(path, "not on GitHub")
+
+    def test_a_linked_worktree_added_during_the_github_check_is_kept(self):
+        path = self.checkout()
+
+        def add_meanwhile(slug):
+            git(path, "worktree", "add", "-q", "--detach", str(self.base / "elsewhere"))
+            return str(self.github)
+
+        self.remote = add_meanwhile
+        self.assert_kept(path, "linked worktree")
+
     def test_an_interrupted_run_leaves_a_result_that_says_so(self):
         first, second = self.checkout("task-1"), self.checkout("task-2")
 

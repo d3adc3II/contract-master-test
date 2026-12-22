@@ -43,8 +43,8 @@ A task checkout, and only when all of these hold. Anything that cannot be checke
 4. **Left alone**: no working file or local Git log changed for 7 days. The rest of `.git`
    does not count, because `git status` and `git fetch` rewrite it.
 
-Use, age and cleanliness are checked again right before the removal, because the GitHub
-fetch in between can take minutes. Only full clones directly inside `contract-master-tasks`
+Every check runs a second time right before the removal, because the first GitHub fetch can
+take minutes. Only full clones directly inside `contract-master-tasks`
 are considered. The script never touches a workspace and keeps the manager's ownership rows.
 
 A report-only run against the manager's records on 2026-12-22, with every condition: 88

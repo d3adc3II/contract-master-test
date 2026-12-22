@@ -252,7 +252,7 @@ def sweep(run, args, now, remote, busy, outcome, save):
     root = Path(args.root).resolve()
     checkouts = sorted(path for path in root.iterdir() if path.is_dir() and not path.is_symlink())
 
-    def check(path, github):
+    def check_once(path, github):
         if not (path / ".git").is_dir():
             raise Keep("not a full clone")
         check_unused(path, now, busy, live)
@@ -264,9 +264,11 @@ def sweep(run, args, now, remote, busy, outcome, save):
         slug = repository_of(path, records)
         check_clean(path)
         check_published(path, slug, github)
-        # Again: the GitHub fetch can take minutes, and someone may have started work meanwhile.
-        check_unused(path, now, busy, live)
-        check_clean(path)
+
+    def check(path, github):
+        check_once(path, github)
+        # Every check again: the first GitHub fetch can take minutes. The second pass reuses it, so it is quick.
+        check_once(path, github)
 
     with tempfile.TemporaryDirectory() as directory:
         github = GitHub(directory, remote)
