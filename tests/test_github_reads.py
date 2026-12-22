@@ -213,7 +213,7 @@ class ChecksTests(unittest.TestCase):
         statuses = [{"context": "ok-" + str(i), "state": "success"} for i in range(100)]
         statuses += [{"context": "legacy", "state": "error"}, {"context": "review", "state": "pending"}]
         self.assertEqual(self.checks(runs, statuses), {"pending": ["e2e", "review"], "failed": ["legacy", "tests"],
-                                                     "failed_sources": [["tests", None]]})
+                                                     "failed_sources": []})
 
     def test_the_newest_run_counts_in_any_list_order(self):
         newest_first = [run(2, "tests"), run(1, "tests", conclusion="failure")]
@@ -238,13 +238,16 @@ class ChecksTests(unittest.TestCase):
         statuses = [{"context": "unit", "state": "error"}, {"context": "docs", "state": "pending"}]
         self.assertEqual(self.checks(runs, statuses), {
             "pending": ["docs", "slow"], "failed": ["e2e", "lint", "unit"],
-            "failed_sources": [["e2e", None], ["lint", 15368], ["unit", 15368]]})
+            "failed_sources": [["lint", 15368], ["unit", 15368]]})
 
     def test_an_unbound_check_counts_the_newest_run_of_its_name_from_any_app(self):
         checks = self.checks([app_run(1, "unit", 15368, "failure"), app_run(2, "unit", 99, "success")], [])
         self.assertEqual(checks["failed"], [])
         self.assertEqual(github.failed_required(checks, [github.RequiredCheck("unit", None)]), [])
         self.assertEqual(github.failed_required(checks, [github.RequiredCheck("unit", 15368)]), ["unit"])
+        # A run without an App is matched by name too, never as its own source.
+        checks = self.checks([run(1, "unit", conclusion="failure"), app_run(2, "unit", 99, "success")], [])
+        self.assertEqual(github.failed_required(checks, [github.RequiredCheck("unit", None)]), [])
 
     def test_failed_required_matches_a_bound_check_only_by_its_app(self):
         checks = {"pending": [], "failed": ["lint", "unit", "docs"],
@@ -261,7 +264,8 @@ class ChecksTests(unittest.TestCase):
         good = run(1, "tests")
         for bad in ("text", {**good, "name": None}, {k: v for k, v in good.items() if k != "name"},
                     {**good, "id": None}, {**good, "id": True}, {**good, "status": None}, {**good, "conclusion": 5},
-                    {**good, "app": "github-actions"}, {**good, "app": {"id": "15368"}}):
+                    {**good, "app": "github-actions"}, {**good, "app": {"id": "15368"}}, {**good, "app": {}},
+                    {**good, "app": {"id": None}}):
             with self.subTest(run=bad), self.assertRaises(ProviderError):
                 self.checks([good, bad], [])
         for bad in ("text", {"state": "failure"}, {"context": "legacy"}, {"context": 5, "state": "failure"}):
@@ -309,6 +313,11 @@ class ChecksTests(unittest.TestCase):
                   {}),
                  ([], ["bad"]), ([], {"protection": "on"}), ([], {"protection": {"required_status_checks": []}}),
                  ([], {"protection": {"required_status_checks": {"contexts": [5]}}}),
+                 ([], {"protection": {"required_status_checks": {"contexts": "lint"}}}),
+                 ([], {"protection": {"required_status_checks": {"contexts": {}}}}),
+                 ([], {"protection": {"required_status_checks": {"checks": ""}}}),
+                 ([{**rule, "parameters": {"required_status_checks": {}}}], {}),
+                 ([{**rule, "parameters": {"required_status_checks": "unit"}}], {}),
                  ([], {"protection": {"required_status_checks": {"checks": [{"app_id": 1}]}}})]
         for rules, branch in cases:
             reads = github.RepoReads(REPO, Paths({"repos/example/repo/rules/branches/main": rules,

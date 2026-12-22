@@ -20,6 +20,7 @@ Pull = collections.namedtuple("Pull", (
     "number url state merged merged_by merge_commit_sha closed_at head_sha head_ref head_repo base_ref"
     " author draft labels mergeable_state changed_files commits"))
 RequiredCheck = collections.namedtuple("RequiredCheck", "context app_id")  # app_id None: any source may post it
+_Run = collections.namedtuple("_Run", "id name status conclusion app_id")
 
 
 def repo_name(url):
@@ -181,17 +182,15 @@ class RepoReads:
         without, so a name from `contexts` is unbound only when `checks` does not list it."""
         rules, branch_reply = self._repo("/rules/branches/" + branch), self._repo("/branches/" + branch)
         try:
-            if not isinstance(rules, list):
-                raise TypeError("rules are not a list")
             entries = []
-            for rule in rules:
+            for rule in _list(rules):
                 if rule.get("type") == "required_status_checks":
                     entries += [_required(item["context"], item.get("integration_id"))
-                                for item in rule["parameters"]["required_status_checks"]]
+                                for item in _list(rule["parameters"]["required_status_checks"])]
             protection = _or_empty(branch_reply.get("protection"))
             status_checks = _or_empty(protection.get("required_status_checks"))
-            bound = [_required(item["context"], item.get("app_id")) for item in status_checks.get("checks") or []]
-            named = [_required(context, None) for context in status_checks.get("contexts") or []]
+            bound = [_required(item["context"], item.get("app_id")) for item in _list(status_checks.get("checks"))]
+            named = [_required(context, None) for context in _list(status_checks.get("contexts"))]
             listed = {check.context for check in bound}
             entries += bound + [check for check in named if check.context not in listed]
         except (KeyError, TypeError, AttributeError):
@@ -233,28 +232,40 @@ def _or_empty(value):
     return value
 
 
-def _app_id(value):
-    """Whether `value` can be an App ID: an integer, or None for no App."""
-    return value is None or (isinstance(value, int) and not isinstance(value, bool))
+def _list(value):
+    """`value`, or an empty list when GitHub sent none; TypeError for anything but a list."""
+    if value is None:
+        return []
+    if not isinstance(value, list):
+        raise TypeError("not a list")
+    return value
+
+
+def _is_id(value):
+    """Whether `value` is a GitHub ID: an integer, never a bool."""
+    return isinstance(value, int) and not isinstance(value, bool)
 
 
 def _required(context, app_id):
     """One required check; classic protection's App ID -1 also means any source."""
-    if not isinstance(context, str) or not _app_id(app_id):
+    if not isinstance(context, str) or not (app_id is None or _is_id(app_id)):
         raise TypeError("unreadable required check")
     return RequiredCheck(context, None if app_id == -1 else app_id)
 
 
 def _run(run):
-    """A check run as (id, name, status, conclusion, App ID or None); ProviderError when unreadable."""
+    """A check run as a `_Run`, with App ID None when it names no App; ProviderError when unreadable."""
     app = run.get("app") if isinstance(run, dict) else None
-    app_id = app.get("id") if isinstance(app, dict) else None
-    if (not isinstance(run, dict) or isinstance(run.get("id"), bool) or not isinstance(run.get("id"), int)
+    if (not isinstance(run, dict) or not _is_id(run.get("id"))
             or not isinstance(run.get("name"), str) or not isinstance(run.get("status"), str)
             or not isinstance(run.get("conclusion"), (str, type(None)))
-            or not isinstance(app, (dict, type(None))) or not _app_id(app_id)):
+            or not (app is None or (isinstance(app, dict) and _is_id(app.get("id"))))):
         raise ProviderError("GitHub check list is unreadable; preserve review state")
-    return run["id"], run["name"], run["status"], run["conclusion"], app_id
+    return _Run(run["id"], run["name"], run["status"], run["conclusion"], app and app["id"])
+
+
+def _failed(run):
+    return run.status == "completed" and run.conclusion in FAILED_CONCLUSIONS
 
 
 def _status(status):
@@ -275,26 +286,23 @@ def summarize_checks(runs, statuses):
     runs, statuses = [_run(run) for run in runs], [_status(status) for status in statuses]
     by_name, by_app = {}, {}
     for run in runs:
-        for latest, key in ((by_name, run[1]), (by_app, (run[1], run[4]))):
-            if key not in latest or run[0] > latest[key][0]:
+        for latest, key in ((by_name, run.name), (by_app, (run.name, run.app_id))):
+            if key not in latest or run.id > latest[key].id:
                 latest[key] = run
-    pending = [name for _, name, status, _, _ in by_name.values() if status != "completed"]
-    failed = [name for _, name, status, conclusion, _ in by_name.values()
-              if status == "completed" and conclusion in FAILED_CONCLUSIONS]
+    pending = [run.name for run in by_name.values() if run.status != "completed"]
+    failed = [run.name for run in by_name.values() if _failed(run)]
     pending += [context for context, state in statuses if state == "pending"]
     failed += [context for context, state in statuses if state in FAILED_STATES]
-    sources = [[name, app_id] for _, name, status, conclusion, app_id in by_app.values()
-               if status == "completed" and conclusion in FAILED_CONCLUSIONS]
-    return {"pending": sorted(set(pending)), "failed": sorted(set(failed)),
-            "failed_sources": sorted(sources, key=lambda item: (item[0], item[1] or 0))}
+    sources = [[run.name, run.app_id] for run in by_app.values() if _failed(run) and run.app_id is not None]
+    return {"pending": sorted(set(pending)), "failed": sorted(set(failed)), "failed_sources": sorted(sources)}
 
 
 def failed_required(checks, required):
     """The names of `required` checks that failed: a check bound to an App only by that App's
-    latest check run, an unbound one by name, as GitHub lists it in `checks["failed"]`."""
+    latest check run, an unbound one by name, as `checks["failed"]` lists it."""
     return sorted({check.context for check in required
-                   if [check.context, check.app_id] in checks["failed_sources"]
-                   or (check.app_id is None and check.context in checks["failed"])})
+                   if (check.app_id is None and check.context in checks["failed"])
+                   or (check.app_id is not None and [check.context, check.app_id] in checks["failed_sources"])})
 
 
 def gh_get(path):

@@ -17,8 +17,9 @@ comes from the source the branch rules require.
    `summarize_checks`) and `pull_facts` check the shape they read and raise `ProviderError`
    (`… is unreadable; preserve review state`), like `parse_pull` and `Reviews`. A check run
    must have an integer `id`, a string `name` and `status`, and a string or null
-   `conclusion`. Its `app` may be missing (no App then). A commit status must have a string
-   `context` and `state`.
+   `conclusion`. Its `app` may be missing (no App then), but an `app` must have an integer
+   `id`. A commit status must have a string `context` and `state`. Every list in the branch
+   rules must be a list or absent.
 2. **Required checks carry their App.** `required_checks` returns sorted
    `RequiredCheck(context, app_id)` values, with `app_id` None when any source may post the
    check:
@@ -28,11 +29,11 @@ comes from the source the branch rules require.
      only when `checks` does not list it. Seen on contract-master `main`, 2026-12-23: both
      lists hold `unit (3.9)` and `unit (3.13)`, and `checks` binds them to App 15368.
 3. **Failed checks carry their source.** `summarize_checks` keeps the latest check run per
-   name *and App*, so another App's newer run cannot hide the bound one. It adds
-   `failed_sources`: sorted `[name, app_id]` pairs, with None for a commit status. `pending`
-   and `failed` stay sorted name lists without repeats, for the wait reason.
-   `failed_required(checks, required)` returns the required names that failed: a bound
-   check only from that App's check run, an unbound one from any source.
+   name *and App*, so another App's newer run cannot hide the bound one, and adds those that
+   failed as `failed_sources`: sorted `[name, app_id]` pairs, check runs with an App only.
+   `pending` and `failed` stay as before (latest run per name, every commit status), now
+   without repeats. `failed_required(checks, required)` returns the required names that
+   failed: a bound check only by that App's latest run, an unbound one by name in `failed`.
    `merging._merge` uses it at the deadline.
 4. **`stale` fails.** It joins `FAILED_CONCLUSIONS`. A required check passes only as
    `success`, `skipped` or `neutral`

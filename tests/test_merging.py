@@ -21,7 +21,7 @@ class FakeDoubleTests(unittest.TestCase):
         app.statuses.append({"context": "legacy", "state": "pending", "sha": B})
         app.statuses.append({"context": "other", "state": "failure", "sha": "c" * 40})
         self.assertEqual(github.RepoReads(REPO, app.get).checks(B), {"pending": ["legacy"], "failed": ["tests"],
-                                                                         "failed_sources": [["tests", None]]})
+                                                                         "failed_sources": []})
         self.assertEqual(app.runs[0]["name"], "codex-verification")
 
     def test_fake_pull_defaults_to_clean(self):
