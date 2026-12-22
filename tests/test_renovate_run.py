@@ -51,7 +51,7 @@ class World:
         self.codes, self.raises, self.refuse, self.cleanup = {}, {}, None, 0
         self.issues = {repo: [self.dashboard(repo)] for repo in ("one/a", "one/b", "two/c")}
         self.pulls = {repo: [] for repo in self.issues}
-        self.requests, self.runs = [], []
+        self.requests, self.runs, self.tokenless = [], [], None
 
     @staticmethod
     def dashboard(repo, title="Dependency Dashboard"):
@@ -62,7 +62,7 @@ class World:
         if method == "POST":
             if path == "/app/installations/" + str(self.refuse) + "/access_tokens":
                 raise ProviderError("GitHub write failed (404): Not Found")
-            return {"token": TOKEN}
+            return {"token": None if path == "/app/installations/" + str(self.tokenless) + "/access_tokens" else TOKEN}
         repo, kind = path.split("/repos/")[1].split("?")[0].rsplit("/", 1)
         answer = (self.issues if kind == "issues" else self.pulls)[repo]
         if isinstance(answer, Exception):
@@ -153,6 +153,18 @@ class RenovateRunTests(unittest.TestCase):
         self.assertEqual(settings["requireConfig"], "required")
         self.assertEqual(settings["repositories"], ["one/a"])
         self.assertEqual(settings["force"], CONFIG["force"])
+
+    def test_renovate_is_told_exactly_this(self):
+        common = {"platform": "github", "onboarding": False, "requireConfig": "required", "exitCodeForErrors": True}
+        dashboard = {**common, "repositories": ["one/a"], "force": CONFIG["force"]}
+        opening = {**common, "repositories": ["one/b"], "force": {"automerge": False, "platformCommit": "enabled"},
+                   "packageRules": CONFIG["pull_request_rules"]}
+        for live, extra in ((True, {}), (False, {"dryRun": "full"})):
+            with self.subTest(live=live):
+                self.world.runs = []
+                self.run_all(live)
+                self.assertEqual(self.named("renovate-one"), {**dashboard, **extra})
+                self.assertEqual(self.named("renovate-one-pr"), {**opening, **extra})
 
     def test_pull_request_repositories_run_in_their_own_container(self):
         self.assertTrue(self.run_all()["ok"])
@@ -282,6 +294,23 @@ class RenovateRunTests(unittest.TestCase):
         self.assertFalse([arg for arg in argv if arg.startswith(("-v", "--volume", "--mount", "--privileged"))])
         self.assertEqual(argv[-1], CONFIG["image"])
 
+    def test_every_container_is_removed_unprivileged_and_limited_in_time(self):
+        self.run_all()
+        self.assertEqual(len(self.world.runs), 3)
+        for argv, options in self.world.runs:
+            for flag in ("--rm", "--cap-drop=all", "--security-opt=no-new-privileges"):
+                self.assertIn(flag, argv)
+            self.assertEqual(options["timeout"], renovate.TIMEOUT_SECONDS)
+        self.assertLess(renovate.TIMEOUT_SECONDS, 3600)  # the token must outlive the run
+
+    def test_a_new_log_replaces_a_readable_old_one(self):
+        self.logs.mkdir()
+        (self.logs / "one.log").write_text("old")
+        (self.logs / "one.log").chmod(0o644)
+        self.run_all()
+        self.assertNotIn("old", (self.logs / "one.log").read_text())
+        self.assertEqual(stat.S_IMODE((self.logs / "one.log").stat().st_mode), 0o600)
+
     def test_repository_without_a_config_is_skipped_not_failed(self):
         self.world.logs["two"] = finished("two/c", result="disabled-no-config")
         self.world.issues["two/c"] = []
@@ -305,6 +334,12 @@ class RenovateRunTests(unittest.TestCase):
         report = self.run_all()
         self.assertFalse(report["ok"])
         self.assertIn("no open Dependency Dashboard", self.problems(report, "one/a"))
+
+    def test_a_pull_request_named_like_the_dashboard_is_not_the_dashboard(self):
+        self.world.issues["one/b"] = [{**World.dashboard("one/b"), "pull_request": {}}]
+        report = self.run_all()
+        self.assertIsNone(report["repositories"]["one/b"]["dashboard"])
+        self.assertIn("no open Dependency Dashboard", self.problems(report, "one/b"))
 
     def test_open_pull_request_by_the_app_fails_even_in_a_dry_run(self):
         self.world.issues["two/c"].append({"title": "Update x", "html_url": "https://github.com/two/c/pull/9",
@@ -360,7 +395,14 @@ class RenovateRunTests(unittest.TestCase):
                                      for number in range(renovate.MAX_PULL_PAGES * 100 + 1)]
         report = self.run_all()
         self.assertFalse(report["ok"])
-        self.assertIn("could not read its pull requests", self.problems(report, "one/b"))
+        self.assertIn("could not read its pull requests on GitHub: more than 1000 open pull requests",
+                      self.problems(report, "one/b"))
+
+    def test_an_error_without_a_text_is_named_by_its_type(self):
+        self.world.issues["one/a"], self.world.pulls["one/b"] = ProviderError(), ProviderError()
+        report = self.run_all()
+        self.assertIn("could not read its issues on GitHub: ProviderError", self.problems(report, "one/a"))
+        self.assertIn("could not read its pull requests on GitHub: ProviderError", self.problems(report, "one/b"))
 
     def test_logged_error_fails_and_warning_is_only_reported(self):
         self.world.logs["one"] += "\n" + line("one/a", "lookup broke", 50)
@@ -380,6 +422,30 @@ class RenovateRunTests(unittest.TestCase):
         self.world.logs["one"] = json.dumps({"msg": "Initialization error", "level": 60,
                                              "errorMessage": "Authentication failure"})
         self.assertIn("one: Initialization error: Authentication failure", self.run_all()["errors"])
+
+    def test_outside_a_repository_an_error_counts_and_a_warning_does_not(self):
+        for level, errors in ((50, ["two: x"]), (40, [])):
+            with self.subTest(level=level):
+                self.world.logs["two"] = finished("two/c") + "\n" + json.dumps({"msg": "x", "level": level})
+                self.assertEqual(self.run_all()["errors"], errors)
+
+    def test_a_log_line_without_a_level_is_not_an_error(self):
+        self.world.logs["two"] = finished("two/c") + "\n" + json.dumps({"repository": "two/c", "msg": "x"})
+        self.assertEqual(self.run_all()["repositories"]["two/c"]["problems"], [])
+
+    def test_without_a_token_nothing_runs_and_github_is_not_read(self):
+        for refuse, tokenless, why in ((11, None, "404"), (None, 11, "GitHub did not return an installation token")):
+            with self.subTest(why=why):
+                self.world.refuse, self.world.tokenless = refuse, tokenless
+                self.world.requests, self.world.runs = [], []
+                report = self.run_all()
+                self.assertEqual([error.split(": ")[0] for error in report["errors"]], ["one", "one-pr"])
+                self.assertIn(why, report["errors"][0])
+                self.assertEqual([argv[argv.index("--name") + 1] for argv, _ in self.world.runs], ["renovate-two"])
+                self.assertEqual([path for method, path, _, _ in self.world.requests
+                                  if method == "GET" and "/one/" in path], [])
+                self.assertIn("no installation token", self.problems(report, "one/a"))
+                self.assertEqual(report["repositories"]["two/c"]["problems"], [])
 
     def test_one_organization_failing_does_not_stop_the_other(self):
         self.world.refuse = 11
