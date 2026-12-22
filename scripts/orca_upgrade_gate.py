@@ -36,6 +36,8 @@ FINISHED_RUNS = ("completed", "failed", "dispatch_failed", "cancelled", "cancele
 BUSY_PHASES = ("implementing", "verifying", "awaiting_review")
 PIN_REPO = "repos/d3hl/pve-orchenv/"
 PIN_PATH = "ansible/roles/worker_host/vars/main.yml"
+# Every outcome this gate saves, and whether the coordinator then counts as frozen by this gate.
+FROZEN = {"refused": False, "frozen": True, "failed": True, "done": False}
 TARGET = re.compile(r"\d+\.\d+\.\d+")
 DISPATCH = re.compile(r"ctx_[0-9a-f]+")
 UNREADABLE = (subprocess.SubprocessError, OSError, RuntimeError, ValueError, KeyError, TypeError, AttributeError,
@@ -187,16 +189,16 @@ class Gate:
     def state(self):
         return json.loads(self.state_path.read_text()) if self.state_path.exists() else {}
 
-    def save(self, target, outcome, frozen, reasons=(), enabling=False):
+    def save(self, target, outcome, reasons=(), enabling=False):
         """`enabling`: this gate may have enabled the coordinator already, so a disabled one may be someone else's."""
-        write(self.state_path, {"target": target, "outcome": outcome, "frozen": frozen, "enabling": enabling,
-                                "reasons": list(reasons),
+        write(self.state_path, {"target": target, "outcome": outcome, "frozen": FROZEN[outcome],
+                                "enabling": enabling, "reasons": list(reasons),
                                 "at": datetime.now().astimezone().isoformat(timespec="seconds")})
 
-    def refuse(self, target, outcome, frozen, reasons, enabling=False):
+    def refuse(self, target, outcome, reasons, enabling=False):
         """Save a refusal and return its reasons; a failed save is one more reason and never replaces them."""
         try:
-            self.save(target, outcome, frozen, reasons, enabling)
+            self.save(target, outcome, reasons, enabling)
         except OSError as exc:
             return reasons + ["this result was not saved: " + repr(exc)[:200]]
         return reasons
@@ -242,18 +244,18 @@ class Gate:
             return self.check(target)
         reasons = self.check(target)
         if reasons:
-            return self.refuse(target, "refused", False, reasons)
-        self.save(target, "frozen", True)  # before the change, so an interrupted freeze can be undone
+            return self.refuse(target, "refused", reasons)
+        self.save(target, "frozen")  # before the change, so an interrupted freeze can be undone
         # A turn may have started, or run to its end, since the first check.
         reasons = self.reasons([("coordinator not disabled", self.disable, ())]) or self.check(target)
         if not reasons:
             return []
-        self.refuse(target, "failed", True, reasons, enabling=True)  # enable it even if this cannot be saved
+        self.refuse(target, "failed", reasons, enabling=True)  # enable it even if this cannot be saved
         confirmed, enabling, error = self.enable()
         if confirmed:
-            return self.refuse(target, "refused", False, reasons)
+            return self.refuse(target, "refused", reasons)
         reasons.append("coordinator may still be disabled, enable it by hand: " + repr(error)[:200])
-        return self.refuse(target, "failed", True, reasons, enabling=enabling)
+        return self.refuse(target, "failed", reasons, enabling=enabling)
 
     def health(self, target):
         status = self.orca("status", "--json")
@@ -284,17 +286,17 @@ class Gate:
         elif enabled and reasons:
             reasons.append("the coordinator is enabled")
         if reasons:
-            return self.refuse(target, "failed", True, reasons, enabling=enabling or enabled is True)
+            return self.refuse(target, "failed", reasons, enabling=enabling or enabled is True)
         if not enabled:
             # Before the change, so a retry knows that the coordinator may have been enabled.
-            self.save(target, "failed", True, ["unfreeze was interrupted"], enabling=True)
+            self.save(target, "failed", ["unfreeze was interrupted"], enabling=True)
             confirmed, enabling, error = self.enable()
             if not confirmed:
-                return self.refuse(target, "failed", True, [
+                return self.refuse(target, "failed", [
                     "RH3 is healthy but the coordinator is not confirmed enabled; run unfreeze again: "
                     + repr(error)[:200]], enabling=enabling)
         try:
-            self.save(target, "done", False)
+            self.save(target, "done")
         except OSError as exc:
             return ["the coordinator is enabled, but the result was not saved; run unfreeze again: " + repr(exc)[:200]]
         return []

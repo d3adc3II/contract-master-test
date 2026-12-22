@@ -144,6 +144,8 @@ class CheckTests(GateCase):
             "worker ctx_1 on alma-worker is running/live": {"worker-list --on alma-worker": open_worker},
             "worker ctx_1 on rh3 is abandoned/unverifiable": {"worker-list --limit 100 --json": {
                 "scope": {"source": "all"}, "workers": [worker("abandoned", "unverifiable")]}},
+            "worker ctx_1 on rh3 is running/exited": {"worker-list --limit 100 --json": {
+                "scope": {"source": "all"}, "workers": [worker("running", "exited")]}},
             "workers on rh3 unreadable": {"worker-list --limit 100 --json": FAILED},
             "workers on alma-worker unreadable": {"worker-list --on alma-worker": {
                 "scope": {"source": "bound"}, "workers": []}},
@@ -189,6 +191,19 @@ class CheckTests(GateCase):
         self.assertEqual(self.main(host, "check", "--target", NEW)[1]["reasons"],
                          ["worker ctx_2 on rh3 is running/None"])
 
+    def test_a_worker_of_rh3_itself_never_defers_to_alma_worker(self):
+        rows = [worker("running", "live", host="rh3"), {**worker(host="alma-worker"), "dispatchId": "ctx_2"}]
+        host = Host(**{"worker-list --limit 100 --json": {"scope": {"source": "all"}, "workers": rows}})
+        self.assertEqual(self.main(host, "check", "--target", NEW)[1]["reasons"],
+                         ["worker ctx_1 on rh3 is running/live"])
+
+    def test_a_list_that_never_ends_refuses(self):
+        # Without this refusal, the pages read so far would pass for the whole list.
+        host = Host(**{"automations runs": {"runs": [], "nextCursor": "again"}})
+        reasons = self.main(host, "check", "--target", NEW)[1]["reasons"]
+        self.assertEqual(len(reasons), 1)
+        self.assertIn("too many pages: automations runs", reasons[0])
+
     def test_an_old_unfinished_run_on_a_later_page_refuses(self):
         host = Host(**{"automations runs": {"runs": [{"status": "completed"}], "nextCursor": "older"}})
         host.answers = {"--cursor older": {"runs": [{"status": "dispatched"}], "nextCursor": None}, **host.answers}
@@ -198,9 +213,11 @@ class CheckTests(GateCase):
         code, result = self.main(Host(), "check", "--target", NEW, free=10 ** 8)
         self.assertEqual(code, 1)
         self.assertTrue(result["reasons"][0].startswith("low disk"), result)
+        self.assertEqual(self.main(Host(), "check", "--target", NEW, free=gate.MIN_FREE_BYTES)[0], 0)
 
     def test_probe_record_must_match(self):
-        for field, value in (("passed", "true"), ("app_version", OLD), ("pin_version", OLD), ("pin_commit", "c" * 40)):
+        for field, value in (("passed", "true"), ("passed", 1), ("app_version", OLD), ("pin_version", OLD),
+                             ("pin_commit", "c" * 40)):
             with self.subTest(field=field):
                 self.probe(**{field: value})
                 code, result = self.main(Host(), "check", "--target", NEW)
@@ -235,6 +252,14 @@ class FreezeTests(GateCase):
         self.assertEqual(host.edits(), [])
         self.assertEqual((self.state()["outcome"], self.state()["frozen"]), ("refused", False))
 
+    def test_a_coordinator_that_does_not_become_disabled_refuses(self):
+        host = Host()
+        host.on_disable = lambda h: setattr(h, "enabled", True)
+        code, result = self.main(host, "freeze", "--target", NEW)
+        self.assertEqual(code, 1)
+        self.assertIn("coordinator automation did not become disabled", result["reasons"][0])
+        self.assertEqual((self.state()["outcome"], self.state()["frozen"]), ("refused", False))
+
     def test_turn_that_starts_during_the_freeze_undoes_it(self):
         host = Host()
         host.on_disable = lambda h: h.answers.update({"turn-check": FAILED})
@@ -257,7 +282,7 @@ class FreezeTests(GateCase):
         host = Host()
 
         def run(argv, text=False):
-            if not host.enabled:
+            if host.edits():  # once spent, it stays spent: also after the coordinator is enabled again
                 raise TimeoutError("budget spent")
             return host(argv, text)
 
@@ -319,7 +344,8 @@ class FreezeTests(GateCase):
         self.main(host, "freeze", "--target", NEW)
         self.assertEqual(self.main(host, "freeze", "--target", NEW)[0], 0)
         self.assertEqual(len(host.edits()), 1)
-        self.assertEqual(self.main(host, "freeze", "--target", "1.4.316")[0], 1)
+        self.assertEqual(self.main(host, "freeze", "--target", "1.4.316"),
+                         (1, {"ok": False, "reasons": ["coordinator is already frozen for " + NEW]}))
         self.assertEqual((self.state()["frozen"], self.state()["target"]), (True, NEW))
         self.assertFalse(host.enabled)
 
@@ -367,6 +393,7 @@ class UnfreezeTests(GateCase):
                 code, result = self.main(host, "unfreeze", "--target", NEW)
                 self.assertEqual(code, 1)
                 self.assertTrue(result["reasons"])
+                self.assertNotIn("the coordinator is enabled", result["reasons"])
                 self.assertFalse(host.enabled)
                 self.assertEqual((self.state()["outcome"], self.state()["frozen"]), ("failed", True))
 
@@ -416,6 +443,29 @@ class UnfreezeTests(GateCase):
             self.assertEqual(code, 1)
             self.assertIn("someone else may have disabled it", result["reasons"][0])
         self.assertEqual((host.enabled, len(host.edits())), (False, edits))
+
+    def test_a_hold_placed_after_a_person_enabled_it_is_kept(self):
+        host = self.frozen(doctor={"blockers": ["x"]})
+        host.enabled = True  # by a person, while the gate still counts it as frozen
+        self.assertIn("the coordinator is enabled", self.main(host, "unfreeze", "--target", NEW)[1]["reasons"])
+        host.enabled, host.answers["doctor"], edits = False, {"blockers": []}, len(host.edits())
+        code, result = self.main(host, "unfreeze", "--target", NEW)
+        self.assertEqual(code, 1)
+        self.assertIn("someone else may have disabled it", result["reasons"][0])
+        self.assertEqual((host.enabled, len(host.edits())), (False, edits))
+
+    def test_an_unconfirmed_enable_says_why(self):
+        def ignored(host):
+            host.enabled = False
+
+        for setting, value, why in (("enable_fails", True, "CalledProcessError"),
+                                    ("show_fails", True, "TimeoutExpired"),
+                                    ("on_enable", ignored, "did not become enabled")):
+            with self.subTest(setting=setting):
+                host = self.frozen()
+                setattr(host, setting, value)
+                self.assertIn(why, self.main(host, "unfreeze", "--target", NEW)[1]["reasons"][0])
+                (self.dir / "orca-upgrade.json").unlink()
 
     def test_failed_health_on_a_retry_still_says_the_coordinator_is_enabled(self):
         for readable in (True, False):
@@ -527,7 +577,8 @@ class RecordProbeTests(GateCase):
 
     def test_unsettled_wrong_host_or_unreleased_dispatch_is_refused(self):
         show = "worker-show --dispatch " + DISPATCH
-        for key, change in ((" --json", {"state": "running"}), (" --json", {"server": "other"}),
+        for key, change in ((" --json", {"dispatchId": "ctx_1"}), (" --environment", {"dispatchId": "ctx_1"}),
+                            (" --json", {"state": "running"}), (" --json", {"server": "other"}),
                             (" --environment", {"terminalState": "retained"}), (" --environment", {"state": "failed"})):
             with self.subTest(change=change):
                 host = Host()
@@ -541,6 +592,29 @@ class RecordProbeTests(GateCase):
         host = Host()
         self.refused(host, "../../etc/passwd")
         self.assertEqual(host.calls, [])
+        self.assertEqual(self.record(host, "ctx_1/../ctx_1")[1]["reasons"], ["not a Dispatch id: ctx_1/../ctx_1"])
+
+
+class RealCommandTests(GateCase):
+    def test_the_checks_share_one_budget_and_putting_the_coordinator_back_has_its_own(self):
+        host, now, deadlines = Host(), [1000.0], []
+        host.on_disable = lambda h: h.answers.update({"turn-check": FAILED})
+
+        def run_command(argv, deadline, text=False):
+            deadlines.append((" ".join(argv[1:]), deadline - now[0], deadline))
+            now[0] += 5
+            return host(argv, text)
+
+        with mock.patch.object(gate.precheck, "run_command", side_effect=run_command), \
+                mock.patch.object(gate.time, "monotonic", side_effect=lambda: now[0]), \
+                mock.patch.object(gate.shutil, "disk_usage", return_value=mock.Mock(free=10 ** 12)) as disk, \
+                contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(gate.main(["freeze", "--target", NEW, "--state-dir", str(self.dir)]), 1)
+        disk.assert_called_with("/opt/orca")
+        self.assertTrue(host.enabled)
+        enable = next(n for n, (command, _, _) in enumerate(deadlines) if "--enabled" in command)
+        self.assertEqual({deadline for _, _, deadline in deadlines[:enable]}, {1000.0 + gate.BUDGET_SECONDS})
+        self.assertEqual([left for _, left, _ in deadlines[enable:]], [gate.RESTORE_SECONDS] * 2)
 
 
 class WriteTests(unittest.TestCase):
