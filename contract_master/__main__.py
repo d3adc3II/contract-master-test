@@ -156,7 +156,7 @@ COMMAND_RECORDS = {record.name: record for record in (
     Command("review-gap", (), lease=True, handler=lambda call: call.governance().gaps(github.gh_get)),
     Command("review-list", (), lease=False, handler=lambda call: review_list(call.governance(), call.args),
             options=(SUMMARY,)),
-    Command("review-show", ("key",), lease=False, handler=lambda call: review_show(call.governance(), call.args)),
+    Command("review-show", ("key",), lease=False, handler=lambda call: known_record(call.governance(), call.args.key)),
     Command("review-inspect", ("key", "workspace"), lease=False,
             handler=lambda call: review_inspect(call.store(), call.registry, call.args)),
     Command("review-verify", ("key", "file"), lease=True,
@@ -310,10 +310,6 @@ def preflight_steps(store, registry, args):
             engines[lease] = governance.Governance(store, registry, lease=lease, checkout=checkout)
         return engines[lease]
 
-    def outbox():
-        with store.transaction(write=False) as db:
-            return brief.outbox_rows(db)
-
     def reconcile(lease):
         manager = Manager(args.database, registry, lease=lease)
         return summarize_reconcile(Intake(manager, Orca(), registry["linear_workspace"]).reconcile())
@@ -325,7 +321,7 @@ def preflight_steps(store, registry, args):
         gap=lambda lease: review(lease).gaps(github.gh_get),
         scan=lambda lease: review(lease).scan(github.gh_get),
         reviews=lambda: summarize_reviews(governance.Governance(store, registry).list()),
-        outbox=outbox)
+        outbox=lambda: list_outbox(store))
 
 
 def run_preflight(call):
@@ -366,11 +362,17 @@ def close_escalated_pr(manager, registry, args):
                              steps, lambda app: manager.close_escalated_pr(args.task, args.token, app))
 
 
-def review_inspect(store, registry, args):
-    from .evidence import inspect_checkout
-    record = governance.Governance(store, registry).get(args.key)
+def known_record(engine, key):
+    """The governance record of `key`, or a refusal."""
+    record = engine.get(key)
     if not record:
         raise ContractError("Unknown governance record")
+    return record
+
+
+def review_inspect(store, registry, args):
+    from .evidence import inspect_checkout
+    record = known_record(governance.Governance(store, registry), args.key)
     block = governance.policy(registry, record["repo"])
     workspace = Path(args.workspace)
     if context.git(workspace, "rev-parse", "HEAD").decode().strip() != record["head_sha"]:
@@ -382,9 +384,7 @@ def review_inspect(store, registry, args):
 
 
 def review_merge(engine, args):
-    record = engine.get(args.key)
-    if not record:
-        raise ContractError("Unknown governance record")
+    record = known_record(engine, args.key)
     if not args.live:
         repo = engine.registry["repositories"].get(record["repo"]) or {}
         steps = ["read PR and reviews", "post " + github_app.CHECK_NAME, "approve exact head",
@@ -398,10 +398,7 @@ def run_checks(manager, store, registry, args):
     """Sandboxed registry checks at one commit (the merged-commit rerun): a task ID or a `repo#N` governance key."""
     from .evidence import commit_checks
     if "#" in args.target:
-        record = governance.Governance(store, registry).get(args.target)
-        if not record:
-            raise ContractError("Unknown governance record")
-        checks = record["checks"]
+        checks = known_record(governance.Governance(store, registry), args.target)["checks"]
     else:
         task = manager.task(args.target)
         checks = {key: task["policy"]["checks"][key] for key in task["issue"]["required_checks"]}
@@ -410,13 +407,6 @@ def run_checks(manager, store, registry, args):
 
 def review_list(engine, args):
     return summarize_reviews(engine.list()) if args.summary else engine.list()
-
-
-def review_show(engine, args):
-    record = engine.get(args.key)
-    if not record:
-        raise ContractError("Unknown governance record")
-    return record
 
 
 def review_confirm(engine, args):
