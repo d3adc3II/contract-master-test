@@ -163,6 +163,13 @@ class ReviewsTests(unittest.TestCase):
         self.assertFalse(reviews.veto)
         self.assertFalse(reviews.approved_by(CODEX, B))
 
+    def test_a_pending_review_replaces_no_decision(self):
+        # GitHub shows a pending review only to its author, such as the owner's `gh` sign-in.
+        self.assertTrue(self.reviews(review("person", "User", "CHANGES_REQUESTED"),
+                                     review("person", "User", "PENDING")).veto)
+        self.assertTrue(self.reviews(review("codex[bot]", "Bot", "APPROVED"),
+                                     review("codex[bot]", "Bot", "PENDING")).approved_by(CODEX, B))
+
     def test_an_approval_without_a_commit_approves_nothing(self):
         approval = review("codex[bot]", "Bot", "APPROVED")
         del approval["commit_id"]
@@ -179,6 +186,10 @@ class ReviewsTests(unittest.TestCase):
 
 def run(id_, name, status="completed", conclusion="success"):
     return {"id": id_, "name": name, "status": status, "conclusion": conclusion, "head_sha": B}
+
+
+def app_run(id_, name, app_id, conclusion, status="completed"):
+    return dict(run(id_, name, status, conclusion), app={"id": app_id})
 
 
 class ChecksTests(unittest.TestCase):
@@ -201,22 +212,61 @@ class ChecksTests(unittest.TestCase):
                                                                run(202, "build"), run(203, "e2e", "in_progress", None)]
         statuses = [{"context": "ok-" + str(i), "state": "success"} for i in range(100)]
         statuses += [{"context": "legacy", "state": "error"}, {"context": "review", "state": "pending"}]
-        self.assertEqual(self.checks(runs, statuses), {"pending": ["e2e", "review"], "failed": ["legacy", "tests"]})
+        self.assertEqual(self.checks(runs, statuses), {"pending": ["e2e", "review"], "failed": ["legacy", "tests"],
+                                                     "failed_sources": [["tests", None]]})
 
     def test_the_newest_run_counts_in_any_list_order(self):
         newest_first = [run(2, "tests"), run(1, "tests", conclusion="failure")]
         for runs in (newest_first, newest_first[::-1]):
             with self.subTest(ids=[item["id"] for item in runs]):
-                self.assertEqual(self.checks(runs, []), {"pending": [], "failed": []})
+                self.assertEqual(self.checks(runs, []), {"pending": [], "failed": [], "failed_sources": []})
 
     def test_each_failed_conclusion_counts_as_failed(self):
         # Without one of them, the merge routine would answer "waiting" every turn instead of stopping.
         for conclusion, failed in (("failure", ["tests"]), ("cancelled", ["tests"]), ("timed_out", ["tests"]),
                                    ("action_required", ["tests"]), ("startup_failure", ["tests"]),
+                                   ("stale", ["tests"]),
                                    ("success", []), ("neutral", []), ("skipped", [])):
             with self.subTest(conclusion=conclusion):
-                self.assertEqual(self.checks([run(1, "tests", conclusion=conclusion)], []),
-                                 {"pending": [], "failed": failed})
+                self.assertEqual(self.checks([run(1, "tests", conclusion=conclusion)], [])["failed"], failed)
+
+    def test_latest_run_per_name_and_app_and_where_each_failure_came_from(self):
+        runs = [app_run(1, "unit", 15368, "failure"), app_run(2, "unit", 99, "success"),
+                app_run(3, "lint", 15368, "success"), app_run(4, "lint", 15368, "failure"),
+                run(5, "e2e", conclusion="failure"), app_run(6, "slow", 15368, None, "queued"),
+                app_run(7, "slow", 99, None, "in_progress")]
+        statuses = [{"context": "unit", "state": "error"}, {"context": "docs", "state": "pending"}]
+        self.assertEqual(self.checks(runs, statuses), {
+            "pending": ["docs", "slow"], "failed": ["e2e", "lint", "unit"],
+            "failed_sources": [["e2e", None], ["lint", 15368], ["unit", 15368]]})
+
+    def test_an_unbound_check_counts_the_newest_run_of_its_name_from_any_app(self):
+        checks = self.checks([app_run(1, "unit", 15368, "failure"), app_run(2, "unit", 99, "success")], [])
+        self.assertEqual(checks["failed"], [])
+        self.assertEqual(github.failed_required(checks, [github.RequiredCheck("unit", None)]), [])
+        self.assertEqual(github.failed_required(checks, [github.RequiredCheck("unit", 15368)]), ["unit"])
+
+    def test_failed_required_matches_a_bound_check_only_by_its_app(self):
+        checks = {"pending": [], "failed": ["lint", "unit", "docs"],
+                  "failed_sources": [["lint", 99], ["unit", 15368]]}
+        cases = (([("unit", 15368)], ["unit"]), ([("lint", 15368)], []), ([("docs", 15368)], []),
+                 ([("lint", None)], ["lint"]), ([("docs", None)], ["docs"]), ([("other", None)], []),
+                 ([("unit", 15368), ("unit", None), ("lint", None)], ["lint", "unit"]))
+        for required, failed in cases:
+            with self.subTest(required=required):
+                self.assertEqual(github.failed_required(checks, [github.RequiredCheck(*item) for item in required]),
+                                 failed)
+
+    def test_unreadable_check_runs_and_statuses_are_refused(self):
+        good = run(1, "tests")
+        for bad in ("text", {**good, "name": None}, {k: v for k, v in good.items() if k != "name"},
+                    {**good, "id": None}, {**good, "id": True}, {**good, "status": None}, {**good, "conclusion": 5},
+                    {**good, "app": "github-actions"}, {**good, "app": {"id": "15368"}}):
+            with self.subTest(run=bad), self.assertRaises(ProviderError):
+                self.checks([good, bad], [])
+        for bad in ("text", {"state": "failure"}, {"context": "legacy"}, {"context": 5, "state": "failure"}):
+            with self.subTest(status=bad), self.assertRaises(ProviderError):
+                self.checks([], [bad])
 
     def test_check_runs_reply_must_hold_a_list(self):
         for reply in ({"message": "bad"}, [run(1, "tests", conclusion="failure")]):
@@ -229,10 +279,42 @@ class ChecksTests(unittest.TestCase):
         branch = {"protection": {"required_status_checks": {"contexts": ["unit (3.9)", "lint"]}}}
         reads = github.RepoReads(REPO, Paths({"repos/example/repo/rules/branches/main": rules,
                                               "repos/example/repo/branches/main": branch}))
-        self.assertEqual(reads.required_checks("main"), ["codex-verification", "lint", "unit (3.9)"])
+        self.assertEqual(reads.required_checks("main"), [("codex-verification", None), ("lint", None),
+                                                         ("unit (3.9)", None)])
         reads = github.RepoReads(REPO, Paths({"repos/example/repo/rules/branches/main": [],
                                               "repos/example/repo/branches/main": {"protected": False}}))
         self.assertEqual(reads.required_checks("main"), [])
+
+    def test_required_checks_carry_the_app_they_are_bound_to(self):
+        # The shapes contract-master's main branch returned on 2026-12-23.
+        rules = [{"type": "required_status_checks", "parameters": {"required_status_checks": [
+            {"context": "unit (3.9)", "integration_id": 15368}, {"context": "codex-verification",
+                                                                  "integration_id": 5511451}]}}]
+        branch = {"protection": {"required_status_checks": {
+            "checks": [{"context": "unit (3.9)", "app_id": 15368}, {"context": "any", "app_id": None},
+                       {"context": "explicit-any", "app_id": -1}],
+            "contexts": ["unit (3.9)", "any", "explicit-any", "legacy"]}}}
+        reads = github.RepoReads(REPO, Paths({"repos/example/repo/rules/branches/main": rules,
+                                              "repos/example/repo/branches/main": branch}))
+        self.assertEqual(reads.required_checks("main"), [
+            ("any", None), ("codex-verification", 5511451), ("explicit-any", None), ("legacy", None),
+            ("unit (3.9)", 15368)])
+        self.assertEqual(reads.required_checks("main")[1].app_id, 5511451)
+
+    def test_unreadable_branch_rules_are_refused(self):
+        rule = {"type": "required_status_checks", "parameters": {"required_status_checks": [{"context": "unit"}]}}
+        cases = [({"required_status_checks": []}, {}), (["bad"], {}), ([{**rule, "parameters": None}], {}),
+                 ([{**rule, "parameters": {"required_status_checks": [{"name": "unit"}]}}], {}),
+                 ([{**rule, "parameters": {"required_status_checks": [{"context": "unit", "integration_id": "1"}]}}],
+                  {}),
+                 ([], ["bad"]), ([], {"protection": "on"}), ([], {"protection": {"required_status_checks": []}}),
+                 ([], {"protection": {"required_status_checks": {"contexts": [5]}}}),
+                 ([], {"protection": {"required_status_checks": {"checks": [{"app_id": 1}]}}})]
+        for rules, branch in cases:
+            reads = github.RepoReads(REPO, Paths({"repos/example/repo/rules/branches/main": rules,
+                                                  "repos/example/repo/branches/main": branch}))
+            with self.subTest(rules=rules, branch=branch), self.assertRaises(ProviderError):
+                reads.required_checks("main")
 
 
 class CommitReadTests(unittest.TestCase):
@@ -259,6 +341,21 @@ class CommitReadTests(unittest.TestCase):
                       {"merge_base_commit": {"sha": "c" * 39}}, {"merge_base_commit": {"sha": "g" * 40}}):
             with self.subTest(value=value), self.assertRaises(ProviderError):
                 self.answer(path, value).merge_base(A, B)
+
+    def test_base_tip_is_the_branch_commit_or_refused(self):
+        self.assertEqual(self.answer("/commits/main", {"sha": B}).base_tip("main"), B)
+        for value in ({}, [{"sha": B}], {"sha": None}, {"sha": ""}, {"sha": 5}):
+            with self.subTest(value=value), self.assertRaises(ProviderError):
+                self.answer("/commits/main", value).base_tip("main")
+
+    def test_pull_facts_refuse_an_unreadable_issue_reply(self):
+        closed = pull_json(state="closed", closed_at="2026-12-01T00:00:00Z")
+        for issue in ([{"closed_by": {"login": "person"}}], "bad", {"closed_by": "person"},
+                      {"closed_by": {"login": 5}}):
+            reads = github.RepoReads(REPO, Paths({"repos/example/repo/pulls/7": closed,
+                                                  "repos/example/repo/issues/7": issue}))
+            with self.subTest(issue=issue), self.assertRaises(ProviderError):
+                reads.pull_facts(7)
 
     def test_commit_pulls_are_pulls_or_refused(self):
         path = "/commits/" + A + "/pulls"

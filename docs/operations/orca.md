@@ -460,7 +460,9 @@ then merge with that `sha`. GitHub can refuse a merge for a few seconds after th
 check is posted (405 "Required status check ... is expected", D3S-166/167), so the
 routine reads the PR again and waits up to 60 s for it to settle. A failed required
 check (required by the base branch's rulesets or protection) or an unmergeable PR
-still stops for escalation; an optional failure does not. Checks still pending after
+still stops for escalation; an optional failure does not. A required check bound to an
+App fails only by that App's check run; the same name failed by another App or by a
+commit status waits (D3S-300). A `stale` check run counts as failed. Checks still pending after
 60 s return `{"waiting": true, "reason": ...}`: not an escalation; record it in
 HANDOFF and rerun the merge next turn. A rerun skips the check and approval GitHub
 already has.
