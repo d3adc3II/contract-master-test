@@ -183,8 +183,8 @@ def awaiting_approval(issue):
     return APPROVAL_LABEL in _label_names(issue)
 
 
-def hold_reason(full):
-    """Why triage leaves this issue alone, without a comment; None when it goes on. The first rule wins."""
+def skip_reason(full):
+    """Why triage does not queue this issue, without asking for anything; None to go on. The first rule wins."""
     issue = full["issue"]
     if awaiting_approval(issue):
         return "Awaiting approval: remove the " + APPROVAL_LABEL + " label"
@@ -249,10 +249,10 @@ class Intake:
         full = self.orca.issue(summary["identifier"], self.workspace)
         state = full["issue"]["state"]["type"]
         self.manager.dependency(summary["id"], provider_status(state), full["issue"]["updatedAt"])
-        held = hold_reason(full)
-        if held:
-            self.manager.invalidate_issue(summary["id"], held)
-            return {"queued": False, "issue": summary["identifier"], "reason": held}
+        skipped = skip_reason(full)
+        if skipped:
+            self.manager.invalidate_issue(summary["id"], skipped)
+            return {"queued": False, "issue": summary["identifier"], "reason": skipped}
         try:
             snapshot = normalize(full)
             related = [r["relatedIssue"] for r in full.get("relations", []) if "relatedIssue" in r]

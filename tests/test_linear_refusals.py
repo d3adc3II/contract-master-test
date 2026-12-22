@@ -1,4 +1,4 @@
-"""What the manager refuses from the Orca CLI and from Linear issues, and that nothing is written then."""
+"""What the adapters refuse from the Orca CLI and from Linear, and what they accept beside it."""
 import json
 import subprocess
 import unittest
@@ -19,7 +19,7 @@ class OrcaCallTests(unittest.TestCase):
         with mock.patch.object(adapters.subprocess, "run", return_value=reply) as self.run_:
             return Orca("orca-test").call("linear", "issue", "T-1", **options)
 
-    def test_the_executable_is_never_the_screen_reader_called_orca(self):
+    def test_the_default_executable_is_not_the_screen_reader_called_orca(self):
         for env, given, expected in (({}, None, "orca-ide"), ({"ORCA_DEV_REPO_ROOT": "/src"}, None, "orca-dev"),
                                      ({"ORCA_DEV_REPO_ROOT": "/src", "ORCA_CLI_COMMAND": "mine"}, None, "mine"),
                                      ({"ORCA_CLI_COMMAND": "mine"}, "given", "given")):
@@ -36,6 +36,12 @@ class OrcaCallTests(unittest.TestCase):
         with self.assertRaisesRegex(ProviderError, "unreadable receipt"):
             self.call("Segmentation fault")
 
+    def test_a_command_that_does_not_end_is_refused(self):
+        with mock.patch.object(adapters.subprocess, "run", side_effect=subprocess.TimeoutExpired("orca", 45)) as run:
+            with self.assertRaisesRegex(ProviderError, "did not complete: TimeoutExpired"):
+                Orca("orca-test").call("status")
+        self.assertEqual(run.call_args.kwargs["timeout"], 45)
+
     def test_a_failure_is_refused_and_keeps_its_next_steps(self):
         error = {"code": "linear_write_uncertain", "nextSteps": ["read back"]}
         for stdout, returncode in ((json.dumps({"ok": False, "error": error}), 0),
@@ -46,7 +52,8 @@ class OrcaCallTests(unittest.TestCase):
 
 
 class Pages(Orca):
-    """An Orca that lists one or two pages; it stops a listing that never ends, which would fill the machine's memory."""
+    """An Orca that lists one or two pages; it stops a listing that never ends, which would fill the memory."""
+
     def __init__(self, *pages):
         super().__init__("orca-test")
         self.pages, self.calls = pages, []
@@ -159,8 +166,10 @@ class IssueRuleTests(WorkflowFixture):
         self.assertEqual((outcome["queued"], outcome["reason"]),
                          (False, "Dependency identifier missing from provider context"))
         self.assertEqual(self.outbox_count(), before + 1)
+        self.reconcile_with(self.full(relations=[relation]))
+        self.assertEqual(self.outbox_count(), before + 1)  # the next pass does not ask again
 
-    def test_the_first_rule_that_holds_an_issue_names_the_reason(self):
+    def test_the_first_rule_that_skips_an_issue_names_the_reason(self):
         approval = "Awaiting approval: remove the needs-approval label"
         parent, manual = "Tracking parent; executable children own the work", "Manual/ops issue; automation skipped"
         child = [{"id": "child"}]
@@ -191,6 +200,8 @@ class SendRefusalTests(WorkflowFixture):
                 outbox.enqueue("k", "TEST-1", payload())
                 transport = LinearTransport(orca, "workspace")
                 self.assertEqual([outbox.flush_one(transport), outbox.flush_one(transport)], ["uncertain"] * 2)
+                with self.manager.store.transaction(write=False) as db:
+                    self.assertIn("Unreadable create receipt", db.execute("SELECT receipt FROM outbox").fetchone()[0])
                 create.assert_called_once()  # the issue may exist: no second create, no relation
 
     def test_a_listed_entry_that_is_not_an_issue_is_not_read_as_no_match(self):
@@ -199,7 +210,7 @@ class SendRefusalTests(WorkflowFixture):
         with self.assertRaisesRegex(ProviderError, "Unreadable description"):
             LinearTransport(orca, "workspace").lookup(entry())
 
-    def test_a_draft_is_delivered_only_when_related_to_its_own_task(self):
+    def test_a_draft_is_delivered_only_when_related_to_the_issue_it_follows(self):
         right = {"type": "related", "relatedIssue": {"identifier": "TEST-1"}}
         for relations, delivered in (([right], True), ([dict(right, type="duplicate")], False), (None, False),
                                      ([dict(right, relatedIssue={"identifier": "TEST-2"})], False),
@@ -231,6 +242,16 @@ class SendRefusalTests(WorkflowFixture):
                 orca.issue.side_effect = orca.project_issues.side_effect = fault
                 with self.assertRaises(raised):
                     LinearTransport(orca, "workspace").send(value)
+                orca.call.assert_not_called()
+
+    def test_a_status_never_reopens_a_closed_issue(self):
+        status = {"key": "k", "issue": "TEST-1", "payload": json.dumps({"kind": "status", "state": "In Review"})}
+        for closed in ("completed", "canceled", "duplicate"):
+            with self.subTest(closed=closed):
+                orca = mock.Mock(spec=Orca)
+                orca.issue.return_value = {"issue": {"state": {"name": "Closed", "type": closed}}, "comments": []}
+                with self.assertRaisesRegex(ContractError, "Closed issue state"):
+                    LinearTransport(orca, "workspace").send(status)
                 orca.call.assert_not_called()
 
     def test_an_unknown_operation_is_refused_without_a_write(self):
