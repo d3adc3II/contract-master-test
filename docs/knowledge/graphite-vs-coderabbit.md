@@ -218,7 +218,7 @@ Observed ruleset "protect main": PR required, 0 approvals, required checks `unit
 app and one user.
 
 - No conflict from the review itself. Its `COMMENTED` review is ignored by
-  `contract_master/github.py:187`, and only a `User` can veto (`github.py:194`).
+  `contract_master/github.py:182`, and only a `User` can veto (`github.py:193`).
 - **Inference:** Graphite is not a bypass actor, so it cannot merge without the three
   checks, and its `checks: write` cannot satisfy the pinned `codex-verification`.
 - **Inference:** once checks pass, a merge through Graphite's web app or queue would
