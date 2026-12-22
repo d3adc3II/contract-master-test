@@ -60,9 +60,10 @@ class World:
     def http(self, method, path, body=None, auth=None):
         self.requests.append((method, path, body, auth))
         if method == "POST":
-            if path == "/app/installations/" + str(self.refuse) + "/access_tokens":
+            installation = path.split("/")[3]
+            if installation == str(self.refuse):
                 raise ProviderError("GitHub write failed (404): Not Found")
-            return {"token": None if path == "/app/installations/" + str(self.tokenless) + "/access_tokens" else TOKEN}
+            return {"token": None if installation == str(self.tokenless) else TOKEN}
         repo, kind = path.split("/repos/")[1].split("?")[0].rsplit("/", 1)
         answer = (self.issues if kind == "issues" else self.pulls)[repo]
         if isinstance(answer, Exception):
@@ -210,6 +211,10 @@ class RenovateRunTests(unittest.TestCase):
         self.assertNotIn("packageRules", self.named("renovate-one"))
         self.assertNotIn("packageRules", self.named("renovate-two"))
 
+    def test_without_any_rules_renovate_is_told_of_none(self):
+        self.run_all(config={**CONFIG, "pull_request_rules": []})
+        self.assertNotIn("packageRules", self.named("renovate-one-pr"))
+
     def test_without_the_flag_every_repository_stays_dashboard_only(self):
         self.world.logs["one"] = finished("one/a", "one/b")
         for live in (True, False):
@@ -298,7 +303,7 @@ class RenovateRunTests(unittest.TestCase):
         self.run_all()
         self.assertEqual(len(self.world.runs), 3)
         for argv, options in self.world.runs:
-            for flag in ("--rm", "--cap-drop=all", "--security-opt=no-new-privileges"):
+            for flag in ("--rm", "--cgroups=disabled", "--cap-drop=all", "--security-opt=no-new-privileges"):
                 self.assertIn(flag, argv)
             self.assertEqual(options["timeout"], renovate.TIMEOUT_SECONDS)
         self.assertLess(renovate.TIMEOUT_SECONDS, 3600)  # the token must outlive the run

@@ -80,10 +80,10 @@ def forced(config, pull_requests):
 
 
 def settings(config, repos, live, pull_requests):
-    """Everything Renovate is told in one run: only a live run may write, only a pull-request run has rules."""
+    """All of Renovate's configuration for one run: only a live run may write, only a pull-request run has rules."""
     told = {"platform": "github", "repositories": repos, "onboarding": False, "requireConfig": "required",
             "exitCodeForErrors": True, "force": forced(config, pull_requests)}
-    if pull_requests:
+    if pull_requests and config["pull_request_rules"]:
         told["packageRules"] = config["pull_request_rules"]
     if not live:
         told["dryRun"] = "full"
