@@ -175,41 +175,29 @@ class RepoReads:
         return sorted(contexts)
 
 
-def _latest_reviews(reviews):
-    """Latest decision per reviewer; later dismissals/changes-requested replace earlier ones."""
-    latest = {}
-    for review in reviews:
-        if review["state"] != "COMMENTED":
-            latest[(review["user"]["login"], review["user"]["type"])] = review
-    return latest
-
-
-def _approved_by(latest, identity, commit):
-    review = latest.get((identity["login"], identity["type"]))
-    return bool(review) and review["state"] == "APPROVED" and review.get("commit_id") == commit
-
-
-def _human_veto(latest):
-    return any(r["user"]["type"] == "User" and r["state"] == "CHANGES_REQUESTED" for r in latest.values())
-
-
 class Reviews:
-    """A PR's reviews, judged by each reviewer's latest decision."""
+    """A PR's reviews, judged by each reviewer's latest decision: each review replaces that
+    reviewer's earlier one, except a comment, which replaces nothing."""
 
     def __init__(self, reviews):
+        self._latest = {}
         try:
-            self._latest = _latest_reviews(reviews)
+            for review in reviews:
+                if review["state"] != "COMMENTED":
+                    self._latest[Actor(review["user"]["login"], review["user"]["type"])] = review
         except (KeyError, TypeError, AttributeError):
             raise ProviderError("GitHub review list is unreadable; preserve review state") from None
 
     def approved_by(self, identity, commit):
         """Whether `identity`'s latest decision approves exactly `commit`."""
-        return _approved_by(self._latest, identity, commit)
+        review = self._latest.get((identity["login"], identity["type"]))
+        return bool(review) and review["state"] == "APPROVED" and review.get("commit_id") == commit
 
     @property
     def veto(self):
         """Whether a person's latest decision requests changes."""
-        return _human_veto(self._latest)
+        return any(reviewer.type == "User" and review["state"] == "CHANGES_REQUESTED"
+                   for reviewer, review in self._latest.items())
 
 
 FAILED_CONCLUSIONS = ("failure", "cancelled", "timed_out", "action_required", "startup_failure")

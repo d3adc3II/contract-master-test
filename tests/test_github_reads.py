@@ -1,3 +1,5 @@
+import base64
+import subprocess
 import unittest
 import unittest.mock
 
@@ -38,7 +40,7 @@ class PullTests(unittest.TestCase):
     def test_pull_carries_the_facts_callers_use(self):
         reads = github.RepoReads(REPO, Paths({"repos/example/repo/pulls/7": pull_json(
             merged=True, merged_by={"login": "codex[bot]", "type": "Bot"}, merge_commit_sha=C,
-            labels=[{"name": "owner-merge"}, "bad"], draft=True, changed_files=2, commits=1,
+            labels=[{"name": "owner-merge"}, "bad", {"name": None}], draft=True, changed_files=2, commits=1,
             mergeable_state="clean")}))
         pull = reads.pull(7)
         self.assertEqual((pull.number, pull.url, pull.state, pull.head_sha, pull.head_ref, pull.head_repo,
@@ -57,8 +59,8 @@ class PullTests(unittest.TestCase):
         self.assertEqual((pull.draft, pull.labels), (False, ()))
 
     def test_unreadable_pull_is_refused(self):
-        broken = [{"head": None}, {"head": {"ref": "x"}}, {"base": {}}, {"base": None}, {"number": "7"},
-                  {"number": True}, {"state": None}]
+        broken = [{"head": None}, {"head": {"ref": "x"}}, {"head": {"sha": ""}}, {"base": {}}, {"base": None},
+                  {"base": {"ref": ""}}, {"number": "7"}, {"number": True}, {"state": None}]
         for changes in broken:
             with self.subTest(changes=changes):
                 reads = github.RepoReads(REPO, Paths({"repos/example/repo/pulls/7": pull_json(**changes)}))
@@ -81,6 +83,19 @@ def pages(items, size=100):
         page = int(path.rsplit("page=", 1)[1])
         return items[(page - 1) * size:page * size]
     return answer
+
+
+class Endless:
+    """A GitHub whose lists never end. It stops a read that ignores the page cap, which would otherwise
+    fill the machine's memory instead of failing its test."""
+    def __init__(self, answer):
+        self.answer, self.calls = answer, []
+
+    def __call__(self, path):
+        self.calls.append(path)
+        if len(self.calls) > 5:
+            raise AssertionError("read past the page cap")
+        return self.answer(path)
 
 
 class PagingTests(unittest.TestCase):
@@ -107,28 +122,19 @@ class PagingTests(unittest.TestCase):
         }
         for name, (read, page) in reads_of.items():
             with self.subTest(read=name):
-                asked = []
-
-                def get(path):
-                    asked.append(path)
-                    return page
+                get = Endless(lambda path: page)
                 with unittest.mock.patch.object(github, "MAX_PAGES", 2):
                     with self.assertRaises(ProviderError):
                         read(github.RepoReads(REPO, get))
-                self.assertEqual(len(asked), 2)
+                self.assertEqual(len(get.calls), 2)
 
     def test_commit_statuses_refuse_after_the_page_cap(self):
-        asked = []
-
-        def get(path):
-            asked.append(path)
-            if "/check-runs" in path:
-                return {"check_runs": []}
-            return {"statuses": [{"context": "ci", "state": "success"}] * 100}
+        get = Endless(lambda path: {"check_runs": []} if "/check-runs" in path
+                      else {"statuses": [{"context": "ci", "state": "success"}] * 100})
         with unittest.mock.patch.object(github, "MAX_PAGES", 2):
             with self.assertRaises(ProviderError):
                 github.RepoReads(REPO, get).checks(B)
-        self.assertEqual(len([path for path in asked if "/status?" in path]), 2)
+        self.assertEqual(len([path for path in get.calls if "/status?" in path]), 2)
 
     def test_a_list_reply_that_is_not_a_list_is_refused(self):
         with self.assertRaises(ProviderError):
@@ -166,8 +172,9 @@ class ReviewsTests(unittest.TestCase):
         self.assertFalse(self.reviews(review("other[bot]", "Bot", "CHANGES_REQUESTED")).veto)
 
     def test_unreadable_reviews_are_refused(self):
-        with self.assertRaises(ProviderError):
-            self.reviews({"state": "APPROVED"})
+        for entry in ({"state": "APPROVED"}, {"state": "APPROVED", "user": None}, "bad"):
+            with self.subTest(entry=entry), self.assertRaises(ProviderError):
+                self.reviews(entry)
 
 
 def run(id_, name, status="completed", conclusion="success"):
@@ -196,6 +203,21 @@ class ChecksTests(unittest.TestCase):
         statuses += [{"context": "legacy", "state": "error"}, {"context": "review", "state": "pending"}]
         self.assertEqual(self.checks(runs, statuses), {"pending": ["e2e", "review"], "failed": ["legacy", "tests"]})
 
+    def test_the_newest_run_counts_in_any_list_order(self):
+        newest_first = [run(2, "tests"), run(1, "tests", conclusion="failure")]
+        for runs in (newest_first, newest_first[::-1]):
+            with self.subTest(ids=[item["id"] for item in runs]):
+                self.assertEqual(self.checks(runs, []), {"pending": [], "failed": []})
+
+    def test_each_failed_conclusion_counts_as_failed(self):
+        # Without one of them, the merge routine would answer "waiting" every turn instead of stopping.
+        for conclusion, failed in (("failure", ["tests"]), ("cancelled", ["tests"]), ("timed_out", ["tests"]),
+                                   ("action_required", ["tests"]), ("startup_failure", ["tests"]),
+                                   ("success", []), ("neutral", []), ("skipped", [])):
+            with self.subTest(conclusion=conclusion):
+                self.assertEqual(self.checks([run(1, "tests", conclusion=conclusion)], []),
+                                 {"pending": [], "failed": failed})
+
     def test_check_runs_reply_must_hold_a_list(self):
         for reply in ({"message": "bad"}, [run(1, "tests", conclusion="failure")]):
             with self.subTest(reply=reply), self.assertRaises(ProviderError):
@@ -212,6 +234,62 @@ class ChecksTests(unittest.TestCase):
                                               "repos/example/repo/branches/main": {"protected": False}}))
         self.assertEqual(reads.required_checks("main"), [])
 
+
+class CommitReadTests(unittest.TestCase):
+    """Reads of files, comparisons and a commit's PRs, and the replies they refuse."""
+
+    def answer(self, path, value):
+        return github.RepoReads(REPO, Paths({"repos/example/repo" + path: value}))
+
+    def test_content_is_the_files_text_at_the_ref(self):
+        value = {"encoding": "base64", "content": base64.b64encode("caf\u00e9\n".encode()).decode()}
+        self.assertEqual(self.answer("/contents/docs/a.md?ref=task%2Fx", value).content("docs/a.md", "task/x"),
+                         "caf\u00e9\n")
+
+    def test_content_that_is_not_a_base64_file_is_refused(self):
+        folder, too_large = [{"name": "a.md"}], {"encoding": "none", "content": ""}
+        for value in (folder, too_large, {"encoding": "none", "content": "YQ=="}, {"encoding": "base64"}):
+            with self.subTest(value=value), self.assertRaises(ContractError):
+                self.answer("/contents/docs?ref=" + A, value).content("docs", A)
+
+    def test_merge_base_is_a_full_commit_id_or_refused(self):
+        path = "/compare/" + A + "..." + B
+        self.assertEqual(self.answer(path, {"merge_base_commit": {"sha": C}}).merge_base(A, B), C)
+        for value in ({}, {"merge_base_commit": None}, {"merge_base_commit": {}}, ["bad"],
+                      {"merge_base_commit": {"sha": "c" * 39}}, {"merge_base_commit": {"sha": "g" * 40}}):
+            with self.subTest(value=value), self.assertRaises(ProviderError):
+                self.answer(path, value).merge_base(A, B)
+
+    def test_commit_pulls_are_pulls_or_refused(self):
+        path = "/commits/" + A + "/pulls"
+        self.assertEqual([pull.number for pull in self.answer(path, [pull_json()]).commit_pulls(A)], [7])
+        for value in ({}, {"message": "bad"}, [{}]):  # `{}` is not a list without PRs
+            with self.subTest(value=value), self.assertRaises(ProviderError):
+                self.answer(path, value).commit_pulls(A)
+
+
+class GhTests(unittest.TestCase):
+    def test_gh_get_returns_the_reply_of_a_successful_read(self):
+        reply = subprocess.CompletedProcess(["gh"], 0, stdout='{"number": 7}', stderr="")
+        with unittest.mock.patch.object(github.subprocess, "run", return_value=reply) as call:
+            self.assertEqual(github.gh_get("repos/example/repo/pulls/7"), {"number": 7})
+        self.assertEqual(call.call_args.args[0], ["gh", "api", "repos/example/repo/pulls/7"])
+
+    def test_gh_get_refuses_the_error_body_of_a_failed_read(self):
+        # `gh api` prints GitHub's error as valid JSON, so only the exit code tells it from an answer.
+        reply = subprocess.CompletedProcess(["gh"], 1, stdout='{"message": "Not Found"}', stderr="HTTP 404")
+        with unittest.mock.patch.object(github.subprocess, "run", return_value=reply):
+            with self.assertRaises(ProviderError):
+                github.gh_get("repos/example/repo/pulls/7")
+
+
+class ConfirmTests(unittest.TestCase):
+    def test_an_incomplete_merge_identity_is_refused_before_any_read(self):
+        for identity in (None, {}, {"login": "codex[bot]"}, {"type": "Bot"}):
+            with self.subTest(identity=identity), self.assertRaises(ContractError):
+                github.confirm(github.RepoReads(REPO, Paths({})), REPO + "/pull/7", B, identity)
+
+
 class AppReadTests(unittest.TestCase):
     def test_pull_for_branch_is_the_newest_pr_from_that_branch(self):
         path = "repos/example/repo/pulls?state=all&head=example:task/x&per_page=100&page=1"
@@ -220,7 +298,7 @@ class AppReadTests(unittest.TestCase):
         self.assertIsNone(github.RepoReads(REPO, Paths({path: []})).pull_for_branch("task/x"))
 
     def test_comments_are_their_bodies_across_pages(self):
-        replies = [{"body": "note " + str(n)} for n in range(120)] + [{"body": None}]
+        replies = [{"body": "note " + str(n)} for n in range(119)] + ["bad", {"body": None}]
         get = Paths({"repos/example/repo/issues/7/comments?per_page=100&page=1": pages(replies),
                      "repos/example/repo/issues/7/comments?per_page=100&page=2": pages(replies)})
         bodies = github.RepoReads(REPO, get).comments(7)
@@ -229,7 +307,8 @@ class AppReadTests(unittest.TestCase):
     def test_check_passed_needs_this_name_this_app_this_commit_and_success(self):
         mine = {"name": "codex-verification", "app": {"id": 7}, "head_sha": B, "conclusion": "success"}
         cases = ((mine, True), (dict(mine, app={"id": 8}), False), (dict(mine, head_sha=A), False),
-                 (dict(mine, conclusion="failure"), False), (dict(mine, name="other"), False))
+                 (dict(mine, conclusion="failure"), False), (dict(mine, name="other"), False),
+                 (dict(mine, app=None), False), ("bad", False))
         path = "repos/example/repo/commits/" + B + "/check-runs?check_name=codex-verification&per_page=100&page=1"
         for run_, passed in cases:
             with self.subTest(run=run_):
