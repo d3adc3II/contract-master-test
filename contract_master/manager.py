@@ -44,6 +44,14 @@ class _HeadMoved(ContractError):
         super().__init__("PR head moved; verify the new head")
 
 
+def _check_runner(repo, runner):
+    """Refuse a runner that cannot implement or is not the repository's registered one."""
+    if runner["role"] != "deepseek" or not REQUIRED_CAPABILITIES.issubset(runner["capabilities"]):
+        raise ContractError("Unsupported implementation runner capabilities")
+    if runner["id"] != repo["implementation_runner"]:
+        raise ContractError("Runner is not registered for this repository")
+
+
 def _require_verified(task, commit):
     """Only a passing verification of this exact commit permits a merge."""
     verification = task["verification"]
@@ -127,12 +135,15 @@ class _TaskMergeHooks:
         self.task_id, self.commit = task["id"], task["output_commit"]
         self.number, self.base = task["pull_request"]["number"], github_app.base_branch(task["policy"])
 
+    def _check_base(self, pull):
+        if pull.base_ref != self.base:
+            raise ContractError("PR target branch moved; verify again")
+
     def guard(self, pull):
         if pull.head_sha != self.commit:
             self.manager.observe_head(self.task_id, self.token, pull.head_sha)
             raise ContractError("PR head moved after verification; verify the new head")
-        if pull.base_ref != self.base:
-            raise ContractError("PR target branch moved; verify again")
+        self._check_base(pull)
 
     @contextmanager
     def authorize(self):
@@ -142,8 +153,7 @@ class _TaskMergeHooks:
             pull = self.app.reads.pull(self.number)
             if pull.head_sha != self.commit:
                 raise _HeadMoved(pull.head_sha)
-            if pull.base_ref != self.base:
-                raise ContractError("PR target branch moved; verify again")
+            self._check_base(pull)
             if self.app.reads.reviews(self.number).veto:
                 raise ContractError("A human requested changes; escalate instead of merging")
             # Provider reads can outlast the lease even though the SQLite lock prevents takeover.
@@ -369,8 +379,9 @@ class Manager:
         with self.store.transaction() as db:
             task = self._owned(db, task_id, token, "prepare_dispatch")
             repo = task["policy"]
-            self._registered_runner(repo, runner)
-            if live and not self._live_gates_open(repo, runner):
+            _check_runner(repo, runner)
+            gates_open = self._live_gates_open(repo, runner)  # read for a simulation too: a broken registry stops it
+            if live and not gates_open:
                 raise ContractError("Live activation gates are not satisfied")
             context.load(task["context"], repo["required_context"])
             if task["phase"] == "implementing":
@@ -386,13 +397,6 @@ class Manager:
             task["dispatch_request_id"] = str(uuid.uuid4())
             Store.save(db, task)
             return self.envelope(task)
-
-    @staticmethod
-    def _registered_runner(repo, runner):
-        if runner["role"] != "deepseek" or not REQUIRED_CAPABILITIES.issubset(runner["capabilities"]):
-            raise ContractError("Unsupported implementation runner capabilities")
-        if runner["id"] != repo["implementation_runner"]:
-            raise ContractError("Runner is not registered for this repository")
 
     def _live_gates_open(self, repo, runner):
         return (self.registry["automation_enabled"] and runner["enabled"] and runner["mode"] == "live"
@@ -470,7 +474,7 @@ class Manager:
             if recorded_blocking.get(text, 0) < count:
                 raise ContractError("A recorded verdict cannot lower a blocking finding")
 
-    def _matches_verifier(self, result, verifier_output):
+    def _check_verifier_output(self, result, verifier_output):
         """The recorded result must be the verifier's own, for the same task, commit, plan and context."""
         for field in ("task_id", "reviewed_commit", "plan_revision", "context_digest"):
             if verifier_output[field] != result[field]:
@@ -491,7 +495,7 @@ class Manager:
             if len(criteria) != len(set(criteria)) or set(criteria) != set(task["issue"]["acceptance_criteria"]):
                 raise ContractError("Every acceptance criterion needs independent evidence")
             if verifier_output is not None:
-                self._matches_verifier(result, verifier_output)
+                self._check_verifier_output(result, verifier_output)
             _check_verdict(result)
             task["verification"] = result
             if result["verdict"] == "pass":

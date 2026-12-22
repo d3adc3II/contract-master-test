@@ -119,6 +119,15 @@ class DispatchTests(RefusalFixture):
                     self.manager.prepare_dispatch(self.task_id, self.token, live, live=True)
 
 
+    def test_registry_without_the_automation_gate_stops_a_simulation_too(self):
+        self.start()
+        before = self.manager.task(self.task_id)
+        del self.registry["automation_enabled"]
+        with self.assertRaises(KeyError):
+            self.manager.prepare_dispatch(self.task_id, self.token, self.runner)
+        self.assertEqual(self.manager.task(self.task_id), before)
+
+
 class VerifyTests(RefusalFixture):
     def test_each_criterion_needs_exactly_one_evidence_entry(self):
         self.start(); self.implement()

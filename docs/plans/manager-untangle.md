@@ -23,10 +23,11 @@ writes. Public names and signatures stay.
 - `_intake` records the snapshot and picks the outcome. `_hold_reason` says why an issue cannot
   start, `_refresh_task` updates the active task, `_create_task` creates a new one.
 - `_unmet` and `_require_verified` each hold one shared rule.
-- Checks that read only their arguments are module functions, as in `governance.py`:
-  `_check_verdict`, `_check_completion`, `_check_settlement`, `_confirms_settlement`,
-  `_publishable`, `_reusable_pull`.
+- Checks that need no manager state are module functions, as in `governance.py`: `_check_runner`,
+  `_check_verdict`, `_check_completion`, `_check_settlement`, `_confirms_settlement` and
+  `_publishable`. `_reusable_pull` is one too, but it also reads the branch's PR from GitHub.
 - `prepare_dispatch` asks two questions: is this the registered runner, and are the live gates open.
+  It still reads the gates for a simulation, so a registry without them stops there too.
 - `_TaskMergeHooks` takes the task instead of four values from it. Its `authorize` owns the check
   before each provider write; it replaces `Manager._authorize_merge`, which had this one caller.
 
@@ -44,5 +45,6 @@ writes. Public names and signatures stay.
 
 ## Not in this change
 
-New gates, `brief.py` (it shares the task record's fields, not code), and the untested refusals of
-`pin_context`, `record_plan` and `implementation`.
+New gates, `brief.py` (it shares the task record's fields, not code), and untested
+refusals in functions this change does not touch, such as `record_plan`, `implementation`,
+`record_orca_receipt`, `supersede` and `handoff`.
