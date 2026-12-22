@@ -83,7 +83,8 @@ class GuardTests(unittest.TestCase):
     def test_commit_push_and_merge_are_blocked(self):
         for command in ("git commit -m x", "git -C /repo push origin main", "cd x && git commit -F m.txt",
                         "GIT_AUTHOR_NAME=a git commit", "/usr/bin/gh pr merge 5 --squash",
-                        "git -c a=b --no-pager commit -m x", "git --git-dir /r/.git push", "git push > /dev/null 2>&1"):
+                        "git -c a=b --no-pager commit -m x", "git --work-tree /w push",
+                        "git --git-dir /r/.git push", "git push > /dev/null 2>&1"):
             self.assertIsNotNone(self.blocked(bash(command)), command)
         for command in ("git status", "git log --grep commit", "gh pr view 5", "echo git commit", "echo pr merge",
                         "git", "git -C", "git -C commit status", "git --version",
@@ -102,6 +103,7 @@ class GuardTests(unittest.TestCase):
     def test_raw_verifier_runs_are_blocked_and_the_wrappers_allowed(self):
         for command in ("agy --sandbox --print=x", "/home/x/.local/bin/agy models", "FOO=1 agy usage",
                         "codex exec review < /dev/null", "timeout 60 /home/x/.local/bin/codex exec -s read-only x",
+                        "codex review --base main", "codex e x",
                         "codex -m gpt-6-luna exec x", "cd /srv/c && codex exec x", "env A=1 codex --cd /srv exec x",
                         'codex exec "Review this diff.\nRun the checks." < /dev/null'):
             reason = self.blocked(bash(command))
@@ -178,6 +180,8 @@ class GuardTests(unittest.TestCase):
         (self.root / "config/registry.json").write_text("{")
         self.assertIn("registry", self.blocked(bash("orca orchestration worker-start --on rh1-d3 --agent opencode2")))
         self.assertIsNotNone(self.blocked(bash("orca orchestration worker-start --spec 'unterminated")))
+        for command in ("git push 'unterminated", "gh pr merge 5 'unterminated", "sqlite3 'unterminated"):
+            self.assertIn("cannot parse", self.blocked(bash(command)) or "", command)
         self.assertIsNone(self.blocked(bash("echo 'unterminated")))
         self.assertIsNotNone(self.blocked(bash("orca linear save-issue --title 'unterminated")))
 
@@ -219,7 +223,8 @@ class GuardTests(unittest.TestCase):
         for command in ("orca linear save-issue --title x", "orca-ide linear label remove T-1 x",
                         "/usr/bin/orca linear status set T-1 --to Done", "cd x && orca linear relation add a b"):
             self.assertIsNotNone(self.blocked(bash(command)), command)
-        for command in ("orca linear issue T-1", "orca linear list-issues", "orca linear team labels",
+        for command in ("orca linear issue T-1", "orca linear --workspace ws issue T-1", "orca linear -h",
+                        "orca linear list-issues", "orca linear team labels",
                         "orca linear", "orca linear --help", "orca linear --help save-issue",
                         "echo orca linear save-issue",
                         "python3 -m contract_master flush-one", "python3 -m contract_master flush"):

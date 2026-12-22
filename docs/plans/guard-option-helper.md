@@ -1,4 +1,4 @@
-# One way to read a command's options in the coordinator guard (D3S-305)
+# One helper to skip a command's options in the coordinator guard (D3S-305)
 
 Manual manager change (`docs/policies/skills.md`, "Manual manager changes"). Tracked by
 [D3S-305](https://linear.app/d3space/issue/D3S-305). Requested by the owner in chat on
@@ -10,9 +10,9 @@ Manual manager change (`docs/policies/skills.md`, "Manual manager changes"). Tra
 `contract_master/guard.py` mostly changes when a rule or a tool is added, so its churn follows the
 coordinator's rules. The next rule should be cheap to add.
 
-1. **Four helpers found the program and skipped its options**, each in its own way: `_program`,
-   `_after`, `_git_subcommand` and `_skip_linear_options`. Two of them searched for a program that
-   `_unwrap` had already put first.
+1. **Four helpers found the program or skipped its options**: `_program`, `_after`, `_git_subcommand`
+   and `_skip_linear_options`. The first two searched for a program that `_unwrap` had already put
+   first, and the last two were the same loop.
 2. **44 of 132 weakened conditions made no test fail.** Among them: a runner without an agent or an
    environment counts as registered, a command inside `env -S`, and the default database path.
 
@@ -22,7 +22,8 @@ The guard gives the same answer as before for every command.
 
 - `_check_words` splits the unwrapped command into `program` and `rest` once.
 - `_skip_options(words, with_value, stop)` replaces the loops for git and for `orca linear`. A rule
-  brings only its set of options that take a value.
+  brings its options that take a value, and the options to stop at, if any.
+- `_strip_wrapper` keeps its own loop: wrappers also take assignments, a duration or a whole command.
 - The new tests are in `tests/test_guard.py`.
 
 ## Rejected
