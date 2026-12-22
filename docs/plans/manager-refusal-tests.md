@@ -30,12 +30,13 @@ writes.
 ## Rejected
 
 - **One helper for "own the task, change it, save it".** `_owned` already holds the shared rule, and
-  a forgotten save fails the operation's own tests.
+  deleting any one save now makes a test fail (`release` had no such test before).
 - **One helper for the three ownership deletes.** They are one line each and settle differently.
 - **Another refusal text for `_checks`.** "Checks must pass against exact recorded commit" is
   inexact, but refusal texts do not change here.
-- **A mutation check in CI.** It needs `coverage`, and the test suite uses the standard library.
+- **A mutation check in CI.** It would add a tool and a slow step for one module.
 
 ## Not in this change
 
-New gates, and refusals in the other modules.
+New gates, refusals in the other modules, and `followup.CARRY_OVER`, whose text also names attempt 2:
+follow-up issues are recognised by that exact text.

@@ -176,9 +176,13 @@ class DispatchTests(RefusalFixture):
 
 
 class ImplementationTests(RefusalFixture):
-    def test_report_must_be_for_this_attempt_plan_and_commit(self):
+    def dispatched(self):
+        """A dispatched task whose implementation report is ready in `self.result` but not recorded."""
         self.start(); self.implement()
         self.edit(phase="implementing", output_commit=None, implementation=None)
+
+    def test_report_must_be_for_this_attempt_plan_and_commit(self):
+        self.dispatched()
         check = self.checks(B)[0]
         for message, changes in (("Report plan mismatch", {"plan_revision": 2}),
                                  ("Stale implementation attempt", {"attempt": 2}),
@@ -190,8 +194,7 @@ class ImplementationTests(RefusalFixture):
         self.manager.implementation(self.task_id, self.token, self.result)
 
     def test_failed_checks_are_recorded_for_the_verifier(self):
-        self.start(); self.implement()
-        self.edit(phase="implementing", output_commit=None, implementation=None)
+        self.dispatched()
         self.manager.implementation(self.task_id, self.token, dict(self.result, tests=self.checks(B, passed=False)))
         self.assertEqual(self.manager.task(self.task_id)["phase"], "verifying")
 
@@ -375,10 +378,20 @@ class CompleteTests(RefusalFixture):
 
 
 class RecoveryTests(RefusalFixture):
-    def test_release_and_supersede_need_settlement_evidence(self):
+    def test_release_needs_settlement_evidence_and_records_it(self):
         self.start()
+        self.edit(phase="done")
         self.refused("Positive Orca settlement evidence", self.manager.release, "")
+        self.manager.release(self.task_id, self.token, "Orca settled the Dispatch")
+        self.assertEqual(self.manager.task(self.task_id)["release_evidence"], "Orca settled the Dispatch")
+
+    def test_supersede_needs_settlement_evidence_and_records_it(self):
+        self.start()
+        self.manager.intake(dict(self.issue, goal="Another goal", updated_at="2026-10-25T01:00:00.000Z"))
         self.refused("Settlement evidence required", self.manager.supersede, "")
+        self.manager.supersede(self.task_id, self.token, "Orca settled the Dispatch")
+        task = self.manager.task(self.task_id)
+        self.assertEqual((task["phase"], task["settlement_evidence"]), ("superseded", "Orca settled the Dispatch"))
 
     def test_orca_receipt_must_be_complete_and_for_the_prepared_dispatch(self):
         self.start()
