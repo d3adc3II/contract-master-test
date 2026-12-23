@@ -2,6 +2,7 @@ import base64
 import http.client
 import io
 import json
+import os
 import shutil
 import subprocess
 import tempfile
@@ -219,9 +220,8 @@ class GitHubAppTests(unittest.TestCase):
         with mock.patch.dict("os.environ", {"CONTRACT_MASTER_OP_TOKEN_FILE": "/nonexistent/token"}, clear=True):
             self.assertNotIn("OP_SERVICE_ACCOUNT_TOKEN", github_app.op_environment())
 
-    def test_push_keeps_token_out_of_argv_and_only_task_branches(self):
+    def test_push_keeps_token_out_of_argv(self):
         repo_app = app("pr")
-        with self.assertRaises(ContractError): repo_app.push("/tmp", "b" * 40, "main")
         with mock.patch("subprocess.run", return_value=subprocess.CompletedProcess([], 0, b"", b"")) as run:
             repo_app.push("/work", "b" * 40, "task/one")
         argv, env = run.call_args[0][0], run.call_args[1]["env"]
@@ -229,6 +229,27 @@ class GitHubAppTests(unittest.TestCase):
         self.assertEqual(env["CONTRACT_MASTER_GIT_TOKEN"], "ghs_secret")
         self.assertIn("b" * 40 + ":refs/heads/task/one", argv)
         self.assertNotIn("--force", argv)
+
+    def test_push_refuses_any_other_branch_before_git_or_github(self):
+        transport = Transport()
+        for branch in ("main", "", "task", "Task/one", "mytask/one", "+task/one", "refs/heads/main",
+                       "refs/heads/task/one"):
+            with self.subTest(branch=branch), mock.patch("subprocess.run") as run:
+                with self.assertRaisesRegex(ContractError, "^Only task/ branches may be pushed$"):
+                    app("pr", transport).push("/work", "b" * 40, branch)
+                run.assert_not_called()
+        self.assertEqual(transport.calls, [])
+
+    def test_a_push_that_failed_is_never_taken_for_a_success(self):
+        rejected = subprocess.CompletedProcess([], 1, b"", b"! [rejected] ghs_secret")
+        killed = subprocess.CompletedProcess([], -9, b"", b"")
+        for name, outcome in (("rejected", {"return_value": rejected}), ("killed", {"return_value": killed}),
+                              ("timed out", {"side_effect": subprocess.TimeoutExpired(["git", "ghs_secret"], 120)}),
+                              ("no git", {"side_effect": FileNotFoundError("ghs_secret")})):
+            with self.subTest(name), mock.patch("subprocess.run", **outcome):
+                with self.assertRaisesRegex(ProviderError, "^Push of task branch failed") as caught:
+                    app("pr").push("/work", "b" * 40, "task/one")
+                self.assertNotIn("ghs_secret", str(caught.exception))
 
     def test_configuration_problems(self):
         self.assertEqual(github_app.problems(POLICY), [])
@@ -243,6 +264,55 @@ class GitHubAppTests(unittest.TestCase):
         mismatch = dict(POLICY, merge_identity={"login": "someone", "type": "User"})
         self.assertTrue(any("merge_identity" in p for p in github_app.problems(mismatch)))
         self.assertEqual(github_app.base_branch({"base_ref": "origin/main"}), "main")
+
+
+class PushTests(unittest.TestCase):
+    """`push` with real Git. The GitHub address is redirected to a local repository; nothing leaves the machine."""
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.work, self.remote = Path(temp.name) / "work", Path(temp.name) / "remote.git"
+        settings = {"GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_COUNT": "1",
+                    "GIT_CONFIG_KEY_0": "url." + str(self.remote) + ".insteadOf",
+                    "GIT_CONFIG_VALUE_0": POLICY["url"] + ".git", "GIT_ALLOW_PROTOCOL": "file"}
+        for name in ("AUTHOR", "COMMITTER"):
+            settings.update({"GIT_" + name + "_NAME": "Test", "GIT_" + name + "_EMAIL": "test@example.com"})
+        # A Git hook passes on GIT_DIR and others, which would point these commands at the real repository.
+        kept = {name: value for name, value in os.environ.items() if not name.startswith("GIT_")}
+        patched = mock.patch.dict(os.environ, {**kept, **settings}, clear=True)
+        patched.start()
+        self.addCleanup(patched.stop)
+        self.git("init", "-q", "--bare", str(self.remote))
+        self.git("init", "-q", str(self.work))
+        self.base = self.commit("base")
+        self.git("-C", str(self.work), "push", "-q", str(self.remote), self.base + ":refs/heads/main")
+
+    @staticmethod
+    def git(*args):
+        return subprocess.run(["git", *args], check=True, capture_output=True, text=True).stdout.strip()
+
+    def commit(self, message, parent=None):
+        if parent:
+            self.git("-C", str(self.work), "reset", "-q", "--hard", parent)
+        self.git("-C", str(self.work), "commit", "-q", "--allow-empty", "-m", message)
+        return self.git("-C", str(self.work), "rev-parse", "HEAD")
+
+    def branches(self):
+        lines = self.git("-C", str(self.remote), "for-each-ref", "--format=%(refname) %(objectname)").splitlines()
+        return dict(line.split() for line in lines)
+
+    def test_push_moves_only_the_task_branch_and_only_forward(self):
+        first = self.commit("first")
+        second = self.commit("second")
+        other = self.commit("other", parent=self.base)
+        for commit in (first, second):  # a new branch, then a fast-forward
+            app("pr").push(self.work, commit, "task/one")
+            self.assertEqual(self.branches(), {"refs/heads/main": self.base, "refs/heads/task/one": commit})
+        for commit in (other, first):  # another history, then a step back
+            with self.subTest(commit=commit), self.assertRaises(ProviderError):
+                app("pr").push(self.work, commit, "task/one")
+            self.assertEqual(self.branches(), {"refs/heads/main": self.base, "refs/heads/task/one": second})
 
 
 if __name__ == "__main__":
