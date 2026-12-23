@@ -429,12 +429,20 @@ class AppReadTests(unittest.TestCase):
         mine = {"name": "codex-verification", "app": {"id": 7}, "head_sha": B, "conclusion": "success"}
         cases = ((mine, True), (dict(mine, app={"id": 8}), False), (dict(mine, head_sha=A), False),
                  (dict(mine, conclusion="failure"), False), (dict(mine, name="other"), False),
-                 (dict(mine, app=None), False), ("bad", False))
+                 (dict(mine, app=None), False), ({k: v for k, v in mine.items() if k != "app"}, False),
+                 ("bad", False))
         path = "repos/example/repo/commits/" + B + "/check-runs?check_name=codex-verification&per_page=100&page=1"
         for run_, passed in cases:
             with self.subTest(run=run_):
                 reads = github.RepoReads(REPO, Paths({path: {"check_runs": [run_]}}))
                 self.assertIs(reads.check_passed(B, "codex-verification", 7), passed)
+
+    def test_check_passed_refuses_an_app_that_is_not_an_object(self):
+        path = "repos/example/repo/commits/" + B + "/check-runs?check_name=codex-verification&per_page=100&page=1"
+        for app in ("codex", ["codex"], 7, True, "", [], 0, False):
+            run_ = {"name": "codex-verification", "app": app, "head_sha": B, "conclusion": "success"}
+            with self.subTest(app=app), self.assertRaises(ProviderError):
+                github.RepoReads(REPO, Paths({path: {"check_runs": [run_]}})).check_passed(B, "codex-verification", 7)
 
 
 if __name__ == "__main__":
