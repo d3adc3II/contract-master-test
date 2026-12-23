@@ -1,11 +1,16 @@
 # Host maintenance: Orca drift and dependency updates
 
 Manual manager change (`docs/policies/superpowers.md`, "Manual manager changes").
-Status: in progress (revised 2026-12-19). Part A (D3S-189) and Part D (D3S-188) are merged;
+Status: in progress (revised 2026-12-24). Part A (D3S-189), Part B (D3S-190) and Part D (D3S-188)
+are done; Part C (D3S-191) is merged and rolling out: subscription-tracker since 2026-12-18,
+corp-integrated-dashboard since 2026-12-21.
 Part A2 was redesigned without RH1, which was retired on 2026-12-16, and reduced to a gate
 around the existing OrcaUP swap on 2026-12-17. The 2026-12-19 alma-worker probe passed and
-was recorded, and the swap script on RH3 calls the gate; the remaining acceptance item is
-the next Orca version running through the gate with the owner watching. Tracking issue: D3S-187.
+was recorded, and 1.4.314 went through the gate the same day. On 2026-12-22, 1.4.319 was swapped
+in without it, by a script that matches the older 1.4.308 one. D3S-312 therefore keeps one gated
+swap script in this repository and reports a version that skipped the gate. Remaining for
+Part A2: alma-worker on 1.4.319 (D3S-311) and probed, then the next version through that script.
+Tracking issue: D3S-187.
 
 Revision note: the first draft proposed a custom advisory bot that parsed manifests,
 created `needs-approval` Linear issues and ordered cross-repository bumps as a
@@ -115,6 +120,14 @@ first gated upgrade.
   `freeze --target <new>` after the checksum and before it stops the service, aborting
   on a non-zero exit; `unfreeze --target <new>` after its readiness check passes. After a
   rollback it does not unfreeze. The owner still starts each upgrade.
+- **One swap script (D3S-312, 2026-12-24):** `scripts/orcaup/rh3-swap.sh` is the 1.4.314 swap with
+  the new version and its checksum as arguments, so no upgrade starts from a copy of an old script.
+  It is installed root-owned in `/opt/orca` before each upgrade; root never runs it from the
+  checkout, which `d3` can write. `tests/test_rh3_swap.py` runs all of it against stand-ins.
+- **Skipped gate (D3S-312):** the gate's state keeps `gated`, the last version upgraded through it.
+  Sweepie reports `upgrade:ungated:rh3=<v>` when RH3 runs another one. While the coordinator is
+  frozen for a version, that version counts as the swap in progress; the open outcome is reported.
+  Nothing on the host stops root from swapping without the gate; this makes it visible.
 - **Preflight (refuse and report on any):** a live turn lease; an unfinished coordinator
   run; a worker on RH3 or alma-worker that has neither reported a result nor provably
   exited; a task in `implementing`, `verifying` or `awaiting_review`; a governance

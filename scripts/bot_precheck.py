@@ -6,7 +6,8 @@ without timestamps, compared with the last run's set in a state file. A new find
 resolved one, except `merged:` findings, which only age out. `ops` also wakes on the first run on or after 08:00
 Singapore time each day, for the daily summary. `ops` also validates the coordinator host (RH3) Orca version
 and reports every Orca skill that `orca skills update --dry-run` would change there, and asks alma-worker for its
-status only: unreachable, a version other than RH3's, or one other than the pve-orchenv pin is a finding. RH1 is
+status only: unreachable, a version other than RH3's, or one other than the pve-orchenv pin is a finding. So is an
+RH3 version that did not come through the upgrade gate. RH1 is
 retired from monitoring and is never contacted. Any error prints the reason and exits 0, leaving the state file as it was: a broken check wakes the bot rather than hiding a problem.
 
     python3 scripts/bot_precheck.py ops|prs [--state-dir DIR]
@@ -138,12 +139,26 @@ def worker_findings(run, rh3):
     return found
 
 
-def upgrade_findings(path):
-    """Report the upgrade gate's last outcome (scripts/orca_upgrade_gate.py) until it is `done`."""
+def gated_version(state):
+    """The last version RH3 was upgraded to through the gate; a state from before D3S-312 names it only when `done`."""
+    return state.get("gated") or (state["target"] if state.get("outcome") == "done" else None)
+
+
+def upgrade_findings(path, run):
+    """Report the upgrade gate's last outcome (scripts/orca_upgrade_gate.py) until it is `done`, and an RH3 version
+    that did not come through the gate (D3S-312).
+
+    While the coordinator is frozen for a version, that version is the swap in progress: an ungated install of the same
+    one then looks alike, but the unfinished outcome is reported and needs a person anyway.
+    """
     if not path.exists():
         return set()
     state = json.loads(path.read_text())
-    return set() if state["outcome"] == "done" else {"upgrade:{}:{}".format(state["target"], state["outcome"])}
+    found = set() if state["outcome"] == "done" else {"upgrade:{}:{}".format(state["target"], state["outcome"])}
+    gated, rh3 = gated_version(state), versions(run([orca(), "--version"], text=True), 1)[0]
+    if gated and rh3 not in (gated, state.get("frozen_for")):
+        found.add("upgrade:ungated:rh3=" + rh3)
+    return found
 
 
 def sweep_findings(path, now):
@@ -231,7 +246,7 @@ def main(argv=None, run=None, now=None):
         state = json.loads(path.read_text()) if path.exists() else None
         if args.mode == "ops":
             findings = ops_findings(run, now) | host_findings(run)
-            findings |= upgrade_findings(Path(args.state_dir) / "orca-upgrade.json")
+            findings |= upgrade_findings(Path(args.state_dir) / "orca-upgrade.json", run)
             findings |= sweep_findings(Path(args.state_dir) / "sweep-result.json", now)
         else:
             findings = prs_findings(run, repos(ROOT / "config/registry.json"))

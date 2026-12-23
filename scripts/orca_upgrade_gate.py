@@ -190,9 +190,23 @@ class Gate:
         return json.loads(self.state_path.read_text()) if self.state_path.exists() else {}
 
     def save(self, target, outcome, reasons=(), enabling=False):
-        """`enabling`: this gate may have enabled the coordinator already, so a disabled one may be someone else's."""
+        """`enabling`: this gate may have enabled the coordinator already, so a disabled one may be someone else's.
+
+        `frozen_for` is the version the freeze was for, and `gated` the last one that finished: Sweepie reports any
+        other version on RH3. After a rollback `unfreeze` names the restored version, which does not become gated.
+        """
+        try:
+            before = self.state()
+            gated, frozen_for = precheck.gated_version(before), before.get("frozen_for")
+        except UNREADABLE:  # an unreadable state never stops a save
+            gated = frozen_for = None
+        if outcome == "frozen":
+            frozen_for = target
+        elif outcome == "done" and target == frozen_for:
+            gated = target
         write(self.state_path, {"target": target, "outcome": outcome, "frozen": FROZEN_AFTER[outcome],
-                                "enabling": enabling, "reasons": list(reasons),
+                                "enabling": enabling, "gated": gated,
+                                "frozen_for": frozen_for if FROZEN_AFTER[outcome] else None, "reasons": list(reasons),
                                 "at": datetime.now().astimezone().isoformat(timespec="seconds")})
 
     def refuse(self, target, outcome, reasons, enabling=False):

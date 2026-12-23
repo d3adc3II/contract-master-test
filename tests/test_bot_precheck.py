@@ -285,15 +285,45 @@ class MainTests(unittest.TestCase):
             self.assertEqual(self.main(directory, "ops", ops())[0], 0)
             self.assertEqual(self.main(directory, "ops", ops())[0], 1)
 
+    def upgrade_findings(self, gate_state, rh3="1.4.302"):
+        """The `upgrade:` findings of an `ops` run after the gate saved `gate_state`, with RH3 on `rh3`."""
+        with tempfile.TemporaryDirectory() as directory:
+            (Path(directory) / "orca-upgrade.json").write_text(json.dumps(gate_state))
+            run = ops(host_overrides={"orca --version": rh3 + "\n", ALMA: alma(rh3), PIN: pin(rh3)})
+            self.assertEqual(self.main(directory, "ops", run), (0, ""))
+            state = json.loads((Path(directory) / "bot-precheck-ops.json").read_text())
+            return [finding for finding in state["findings"] if finding.startswith("upgrade:")]
+
     def test_main_ops_reports_an_upgrade_gate_outcome_until_it_is_done(self):
         with tempfile.TemporaryDirectory() as directory:
             self.main(directory, "ops", ops())
             gate = Path(directory) / "orca-upgrade.json"
-            for outcome, expected in (("failed", ["upgrade:1.4.315:failed"]), ("done", [])):
-                gate.write_text(json.dumps({"target": "1.4.315", "outcome": outcome}))
+            for outcome, expected in (("failed", ["upgrade:1.4.302:failed"]), ("done", [])):
+                gate.write_text(json.dumps({"target": "1.4.302", "outcome": outcome}))
                 self.assertEqual(self.main(directory, "ops", ops())[0], 0)
                 state = json.loads((Path(directory) / "bot-precheck-ops.json").read_text())
                 self.assertEqual(state["findings"], ["sweep:never-ran"] + expected)
+
+    def test_main_ops_reports_an_rh3_version_that_skipped_the_gate(self):
+        # 2026-12-22: the gate's last upgrade was 1.4.314, and a swap script without the gate installed 1.4.319.
+        self.assertEqual(self.upgrade_findings({"target": "1.4.314", "outcome": "done", "frozen": False}, "1.4.319"),
+                         ["upgrade:ungated:rh3=1.4.319"])
+
+    def test_main_ops_reports_a_swap_that_ignored_a_refusal(self):
+        refused = {"target": "1.4.319", "outcome": "refused", "frozen": False, "gated": "1.4.314"}
+        self.assertEqual(self.upgrade_findings(refused, "1.4.319"),
+                         ["upgrade:1.4.319:refused", "upgrade:ungated:rh3=1.4.319"])
+        self.assertEqual(self.upgrade_findings(refused, "1.4.314"), ["upgrade:1.4.319:refused"])
+
+    def test_main_ops_does_not_call_a_gated_swap_in_progress_ungated(self):
+        frozen = {"target": "1.4.319", "outcome": "frozen", "frozen": True, "frozen_for": "1.4.319", "gated": "1.4.314"}
+        for rh3 in ("1.4.314", "1.4.319"):
+            with self.subTest(rh3=rh3):
+                self.assertEqual(self.upgrade_findings(frozen, rh3), ["upgrade:1.4.319:frozen"])
+        self.assertEqual(self.upgrade_findings(frozen, "1.4.320"),
+                         ["upgrade:1.4.319:frozen", "upgrade:ungated:rh3=1.4.320"])
+        mistyped = {**frozen, "target": "1.4.391", "outcome": "failed"}  # `unfreeze` with a wrong version
+        self.assertEqual(self.upgrade_findings(mistyped, "1.4.319"), ["upgrade:1.4.391:failed"])
 
     def test_main_ops_reports_the_checkout_sweep(self):
         fine = {"ran_at": NOW - HOUR, "error": None, "not_hidden": [], "removable": [], "removed": [], "kept": {},
