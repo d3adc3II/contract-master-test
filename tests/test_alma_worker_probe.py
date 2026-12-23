@@ -262,7 +262,7 @@ class RemoteTests(unittest.TestCase):
             shutil.rmtree(self.root / "10")
 
     def test_orcas_own_plugin_folder_is_not_a_credential(self):
-        """Orca sets this variable for a worker it starts in a terminal (D3S-317)."""
+        """Orca set this variable for the worker of the 1.4.319 probe (D3S-317)."""
         folder = "/var/lib/orca-worker/data/Orca/claude-agent-view/59db5257e3603608ed08/orca-agent-view"
         self.assertEqual(self.environment("CLAUDE_CODE_PLUGIN_DIRS=" + folder), "pass")
         for value in ("", "secret", folder + ":secret", folder + "\n", folder + "/../../secret", "x" + folder,

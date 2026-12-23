@@ -205,11 +205,12 @@ The harness uses the `alma-worker` admin SSH alias. On the VM it finds the worke
 processes by their `ORCA_TERMINAL_HANDLE`, checks their service, privileges and variable
 names, and enters the oldest one's mount and network namespaces as `worker` (`nsenter`,
 `setpriv`) to try each credential path and the endpoint. It changes nothing there.
-A variable named like a credential fails the check. The one exception is
-`CLAUDE_CODE_PLUGIN_DIRS`, which Orca sets for a worker it starts in a terminal, and only
-when its whole value is Orca's own agent-view plugin folder (D3S-317).
 `nsenter` does not copy the service's seccomp filter or SELinux domain, so the real
 worker can do no more than the checks could.
+
+A variable named like a credential fails the check. The one exception is
+`CLAUDE_CODE_PLUGIN_DIRS`, and only when its whole value is Orca's own agent-view plugin
+folder: Orca can set it for a worker (D3S-317).
 
 Nothing rechecks the result later: neither `record-probe` nor the upgrade
 preflight reruns the checks, and no later Dispatch is checked against it. The file is
