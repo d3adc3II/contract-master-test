@@ -278,13 +278,13 @@ def _required(context, app_id):
 
 
 def _run(run):
-    """A check run as a `_Run`, with App ID None when it names no App."""
+    """A check run as a `_Run`, with App ID None when it names no App; `summarize_checks` refuses an unreadable one."""
     app, conclusion = run.get("app"), run["conclusion"]
     return _Run(_id(run["id"]), _text(run["name"]), _text(run["status"]),
                 None if conclusion is None else _text(conclusion), None if app is None else _id(app["id"]))
 
 
-def _latest(runs, key):
+def _latest_runs(runs, key):
     """The run with the highest ID for each `key(run)`."""
     latest = {}
     for run in runs:
@@ -298,7 +298,7 @@ def _failed(run):
 
 
 def _status(status):
-    """A commit status as (context, state)."""
+    """A commit status as (context, state); `summarize_checks` refuses an unreadable one."""
     return _text(status["context"]), _text(status["state"])
 
 
@@ -313,8 +313,8 @@ def summarize_checks(runs, statuses):
         runs, statuses = [_run(run) for run in runs], [_status(status) for status in statuses]
     except (KeyError, TypeError, AttributeError):
         raise ProviderError("GitHub check list is unreadable; preserve review state") from None
-    by_name = _latest(runs, lambda run: run.name)
-    by_app = _latest(runs, lambda run: (run.name, run.app_id))
+    by_name = _latest_runs(runs, lambda run: run.name)
+    by_app = _latest_runs(runs, lambda run: (run.name, run.app_id))
     pending = [run.name for run in by_name if run.status != "completed"]
     failed = [run.name for run in by_name if _failed(run)]
     pending += [context for context, state in statuses if state == "pending"]

@@ -59,8 +59,8 @@ class PullTests(unittest.TestCase):
         self.assertEqual((pull.draft, pull.labels), (False, ()))
 
     def test_unreadable_pull_is_refused(self):
-        broken = [{"head": None}, {"head": {"ref": "x"}}, {"head": {"sha": ""}}, {"base": {}}, {"base": None},
-                  {"base": {"ref": ""}}, {"number": "7"}, {"number": True}, {"state": None}]
+        broken = [{"head": None}, {"head": {"ref": "x"}}, {"head": {"sha": ""}}, {"head": {"sha": 5}}, {"base": {}},
+                  {"base": None}, {"base": {"ref": ""}}, {"base": {"ref": 5}}, {"number": "7"}, {"number": True}, {"state": None}]
         for changes in broken:
             with self.subTest(changes=changes):
                 reads = github.RepoReads(REPO, Paths({"repos/example/repo/pulls/7": pull_json(**changes)}))
