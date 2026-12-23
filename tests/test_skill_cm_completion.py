@@ -19,9 +19,11 @@ REQUIRED_TERMS = (
     "confirm-merge",
     "review-merge",
     "review-merge KEY --live",
-    "no human reviewer's latest non-comment review across the PR",
+    "no human reviewer's latest submitted decision across the PR",
+    "neither a comment nor a pending review",
 )
 FORBIDDEN_TERMS = (
+    "latest non-comment review",
     "Enqueue Done",
     "status enqueue receipt",
     "<merge-base>..<accepted-head>",

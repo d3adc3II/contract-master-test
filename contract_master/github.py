@@ -258,7 +258,7 @@ def _run(run):
     app = run.get("app") if isinstance(run, dict) else None
     if (not isinstance(run, dict) or not _is_id(run.get("id"))
             or not isinstance(run.get("name"), str) or not isinstance(run.get("status"), str)
-            or not isinstance(run.get("conclusion"), (str, type(None)))
+            or "conclusion" not in run or not isinstance(run["conclusion"], (str, type(None)))
             or not (app is None or (isinstance(app, dict) and _is_id(app.get("id"))))):
         raise ProviderError("GitHub check list is unreadable; preserve review state")
     return _Run(run["id"], run["name"], run["status"], run["conclusion"], app and app["id"])

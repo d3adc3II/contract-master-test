@@ -230,6 +230,10 @@ class ChecksTests(unittest.TestCase):
             with self.subTest(conclusion=conclusion):
                 self.assertEqual(self.checks([run(1, "tests", conclusion=conclusion)], [])["failed"], failed)
 
+    def test_a_running_check_has_a_null_conclusion(self):
+        self.assertEqual(self.checks([run(1, "tests", "in_progress", None)], []),
+                         {"pending": ["tests"], "failed": [], "failed_sources": []})
+
     def test_latest_run_per_name_and_app_and_where_each_failure_came_from(self):
         runs = [app_run(1, "unit", 15368, "failure"), app_run(2, "unit", 99, "success"),
                 app_run(3, "lint", 15368, "success"), app_run(4, "lint", 15368, "failure"),
@@ -263,6 +267,7 @@ class ChecksTests(unittest.TestCase):
     def test_unreadable_check_runs_and_statuses_are_refused(self):
         good = run(1, "tests")
         for bad in ("text", {**good, "name": None}, {k: v for k, v in good.items() if k != "name"},
+                    {k: v for k, v in good.items() if k != "conclusion"},
                     {**good, "id": None}, {**good, "id": True}, {**good, "status": None}, {**good, "conclusion": 5},
                     {**good, "app": "github-actions"}, {**good, "app": {"id": "15368"}}, {**good, "app": {}},
                     {**good, "app": {"id": None}}):
