@@ -257,6 +257,24 @@ class RunTests(unittest.TestCase):
         self.assertEqual(len(calls), 2)
         self.assertEqual(len(self.hooks.recorded("stop")), 1)
 
+    def test_a_write_that_landed_with_an_unreadable_answer_is_not_repeated(self):
+        for name in ("create_check", "approve", "merge"):
+            with self.subTest(name):
+                self.setUp()
+                write = getattr(self.app, name)
+
+                def cut_off(*args, **kwargs):
+                    setattr(self.app, name, write)
+                    write(*args, **kwargs)
+                    raise ProviderError("GitHub request failed: IncompleteRead")
+
+                setattr(self.app, name, cut_off)
+                with self.assertRaises(ProviderError):
+                    self.run_merge()
+                self.assertEqual(self.hooks.recorded("stop"), [])  # a stop is final; this must be retried
+                self.assertEqual(self.run_merge(), {"outcome": "merged"})
+                self.assertEqual([w[0] for w in self.app.writes], ["check", "approve", "merge"])
+
     def test_other_errors_propagate(self):
         self.app.fail["merge"] = github_app.GitHubWriteError(500, "Server error")
         with self.assertRaises(github_app.GitHubWriteError):

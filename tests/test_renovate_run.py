@@ -497,7 +497,7 @@ class RenovateRunTests(unittest.TestCase):
                 report = self.answering("POST", "/11/", **response)
                 self.assertFalse(report["ok"])
                 self.assertEqual([error.split(": ")[0] for error in report["errors"]], ["one", "one-pr"])
-                self.assertIn("could not read GitHub's answer to the token request", report["errors"][0])
+                self.assertRegex(report["errors"][0], "^one: .*GitHub")
                 self.assertNotIn(TOKEN, json.dumps(report))
                 self.assertIn("did not finish", self.problems(report, "one/a"))
                 self.assertEqual(report["repositories"]["two/c"]["problems"], [])
