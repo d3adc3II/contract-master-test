@@ -158,7 +158,8 @@ def sweep_findings(path, now):
         return found | {"sweep:failed"}
     if result["not_hidden"]:
         found.add("sweep:not-hidden:" + str(len(result["not_hidden"])))
-    lists = json.dumps([result[key] for key in ("removable", "removed", "kept", "idle")], sort_keys=True)
+    lists = json.dumps([result[key] for key in ("removable", "removed", "kept", "idle")]
+                       + [result.get("workspaces", {})], sort_keys=True)
     found.add("sweep:list:" + hashlib.sha256(lists.encode()).hexdigest()[:12])
     return found
 

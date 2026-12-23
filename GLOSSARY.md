@@ -38,7 +38,8 @@ _Avoid_: review task, PR task
 
 **Workspace**:
 A place in Orca where a person or their agents work, such as a repository or a branch
-of it. Its owner decides when it goes.
+of it. Strictly clean non-root branch workspaces that are finished or stale may be
+auto-removed; dirty, active, root, or folder workspaces stay until their owner decides.
 _Avoid_: checkout (for this), worktree (names the git mechanism)
 
 **Task checkout**:

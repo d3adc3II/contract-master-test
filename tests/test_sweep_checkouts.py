@@ -45,6 +45,7 @@ class SweepTests(unittest.TestCase):
         self.registry = self.base / "registry.json"
         self.registry.write_text(json.dumps({"repositories": {"sample": {"url": "https://github.com/" + REPO}}}))
         self.records, self.reviews, self.rows, self.projects, self.hidden = {}, [], [], [], []
+        self.prs, self.removed_worktrees = {}, []
         self.remote = lambda slug: str(self.github)
         self.busy = set()
         self.listing = {"truncated": False}
@@ -68,8 +69,23 @@ class SweepTests(unittest.TestCase):
         return path
 
     @staticmethod
-    def row(path, live=0):
-        return {"path": str(path), "liveTerminalCount": live, "unverifiableTerminalCount": 0, "agents": []}
+    def row(path, live=0, **extra):
+        return {"path": str(path), "liveTerminalCount": live, "unverifiableTerminalCount": 0, "agents": [], **extra}
+
+    def branch_workspace(self, name="feat-1", branch="feat/one", repo="sample", live=0, push=True):
+        main = self.base / ("main-" + repo)
+        if not main.exists():
+            self.clone(main)
+        wt = self.base / "worktrees" / name
+        wt.parent.mkdir(parents=True, exist_ok=True)
+        git(main, "worktree", "add", "-q", "-b", branch, str(wt))
+        head = self.commit(wt, name + ".txt")
+        if push:
+            git(wt, "push", "-q", str(self.github), "HEAD:refs/heads/" + branch)
+        git(main, "remote", "set-url", "origin", "https://github.com/" + REPO + ".git")
+        self.rows.append(self.row(wt, live=live, workspaceKind="git", isMainWorktree=False,
+                                  repo=repo, branch="refs/heads/" + branch))
+        return wt, head
 
     def run_command(self, argv):
         joined = " ".join(argv)
@@ -81,11 +97,18 @@ class SweepTests(unittest.TestCase):
             result = self.reviews
         elif "worktree ps" in joined:
             result = {"worktrees": self.rows, **self.listing}
+        elif "worktree rm" in joined:
+            self.removed_worktrees.append(argv)
+            result = {}
         elif "repo list" in joined:
             result = {"repos": self.projects}
         elif "repo hide" in joined:
             self.hidden.append(argv[argv.index("--repo") + 1])
             result = {}
+        elif argv[:3] == ["gh", "pr", "list"]:
+            repo = argv[argv.index("--repo") + 1]
+            head = argv[argv.index("--head") + 1]
+            return json.dumps(self.prs.get((repo, head), []))
         else:
             raise AssertionError("unexpected command: " + joined)
         return json.dumps({"ok": True, "result": result})
@@ -378,6 +401,95 @@ class SweepTests(unittest.TestCase):
         self.assertEqual(self.code, 1)
         self.assertIn("CalledProcessError", result["error"])
         self.assertTrue(path.exists())
+
+    def test_finished_workspace_is_reported_without_delete_workspaces_and_removed_with_it(self):
+        wt, head = self.branch_workspace()
+        (wt / "__pycache__").mkdir()
+        (wt / "__pycache__/x.pyc").write_text("x")
+        self.prs[(REPO, "feat/one")] = [{"number": 42, "state": "MERGED", "headRefOid": head}]
+        # --delete alone only deletes task checkouts, not workspaces
+        report = self.sweep("--delete")
+        self.assertIn("PR #42 merged", report["workspaces"]["removable"][str(wt)])
+        self.assertEqual(report["workspaces"]["removed"], [])
+        self.assertEqual(self.removed_worktrees, [])
+        # --delete-workspaces removes it via orca worktree rm --delete-branch
+        deleted = self.sweep("--delete-workspaces")
+        self.assertEqual(deleted["workspaces"]["removed"], [str(wt)])
+        self.assertEqual(len(self.removed_worktrees), 1)
+        self.assertIn("--delete-branch", self.removed_worktrees[0])
+        self.assertIn("path:" + str(wt), self.removed_worktrees[0])
+
+    def test_finished_workspace_touched_within_one_day_or_with_newer_commits_is_kept(self):
+        wt, head = self.branch_workspace("recent", "feat/recent")
+        self.prs[(REPO, "feat/recent")] = [{"number": 43, "state": "MERGED", "headRefOid": head}]
+        os.utime(wt / "recent.txt", (self.now - 12 * 3600,) * 2)
+        result = self.sweep("--delete-workspaces")
+        self.assertIn("last 1 day", result["workspaces"]["kept"][str(wt)])
+        # New commit after merge (within 14d) does not match merged headRefOid
+        wt2, _ = self.branch_workspace("newer", "feat/newer")
+        self.prs[(REPO, "feat/newer")] = [{"number": 44, "state": "MERGED", "headRefOid": "0" * 40}]
+        os.utime(wt2 / "newer.txt", (self.now - 5 * DAY,) * 2)
+        result = self.sweep("--delete-workspaces")
+        self.assertIn("last 14 days", result["workspaces"]["kept"][str(wt2)])
+
+    def test_stale_workspace_without_open_pr_is_removed_without_delete_branch(self):
+        wt, _ = self.branch_workspace("stale", "feat/stale")
+        result = self.sweep("--delete-workspaces")
+        self.assertEqual(result["workspaces"]["removed"], [str(wt)])
+        self.assertNotIn("--delete-branch", self.removed_worktrees[0])
+
+    def test_workspace_with_open_pr_is_kept(self):
+        wt, head = self.branch_workspace("open-pr", "feat/open")
+        self.prs[(REPO, "feat/open")] = [{"number": 45, "state": "OPEN", "headRefOid": head}]
+        result = self.sweep("--delete-workspaces")
+        self.assertIn("open PR", result["workspaces"]["kept"][str(wt)])
+        self.assertEqual(self.removed_worktrees, [])
+
+    def test_dirty_unpushed_ignored_in_use_stashed_and_opted_out_workspaces_are_kept(self):
+        wt_dirty, _ = self.branch_workspace("dirty", "feat/dirty")
+        (wt_dirty / "dirty.txt").write_text("edited\n")
+        wt_unpushed, _ = self.branch_workspace("unpushed", "feat/unpushed", push=False)
+        wt_ignored, _ = self.branch_workspace("ignored", "feat/ignored")
+        (wt_ignored / ".state").mkdir()
+        (wt_ignored / ".state/db.sqlite3").write_text("data")
+        wt_busy, _ = self.branch_workspace("busy", "feat/busy", live=1)
+        wt_stash, _ = self.branch_workspace("stashed", "feat/stashed")
+        (wt_stash / "stashed.txt").write_text("edited\n")
+        git(wt_stash, "stash")
+        wt_skip, _ = self.branch_workspace("skip", "feat/skip", repo="opted-out")
+        result = self.sweep("--delete-workspaces", "--skip-repo", "opted-out")
+        kept = result["workspaces"]["kept"]
+        self.assertIn("uncommitted", kept[str(wt_dirty)])
+        self.assertIn("not on GitHub", kept[str(wt_unpushed)])
+        self.assertIn("ignored", kept[str(wt_ignored)])
+        self.assertIn("in use", kept[str(wt_busy)])
+        self.assertIn("stash", kept[str(wt_stash)])
+        self.assertIn("opted out", kept[str(wt_skip)])
+        self.assertEqual(self.removed_worktrees, [])
+
+    def test_folder_and_main_workspaces_are_never_auto_deleted(self):
+        folder = self.base / "folder-ws"
+        folder.mkdir()
+        main = self.clone(self.base / "main-ws")
+        self.rows.append(self.row(folder, workspaceKind="folder-workspace", isMainWorktree=False, repo="Bots"))
+        self.rows.append(self.row(main, workspaceKind="git", isMainWorktree=True, repo="sample"))
+        result = self.sweep("--delete-workspaces")
+        self.assertEqual(result["workspaces"], {"removable": {}, "removed": [], "kept": {}})
+        self.assertEqual(self.removed_worktrees, [])
+        self.assertIn(str(folder), result["idle"])
+        self.assertIn(str(main), result["idle"])
+
+    def test_workspace_edited_during_github_check_is_kept(self):
+        wt, _ = self.branch_workspace("race", "feat/race")
+
+        def edit_meanwhile(slug):
+            (wt / "new.txt").write_text("race\n")
+            return str(self.github)
+
+        self.remote = edit_meanwhile
+        result = self.sweep("--delete-workspaces")
+        self.assertIn("uncommitted", result["workspaces"]["kept"][str(wt)])
+        self.assertEqual(self.removed_worktrees, [])
 
 
 if __name__ == "__main__":

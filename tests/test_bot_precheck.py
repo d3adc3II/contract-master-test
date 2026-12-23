@@ -319,10 +319,12 @@ class MainTests(unittest.TestCase):
             result = {"ran_at": NOW - HOUR, "error": None, "not_hidden": [], "removable": [], "removed": [],
                       "kept": {"/a": "in use"}, "idle": []}
             codes = []
-            for change in ({}, {"ran_at": NOW}, {"kept": {"/a": "in use", "/b": "in use"}}):
+            for change in ({}, {"ran_at": NOW}, {"kept": {"/a": "in use", "/b": "in use"}},
+                           {"kept": {"/a": "in use", "/b": "in use"},
+                            "workspaces": {"removable": {"/w": "finished (PR #1 merged)"}, "removed": [], "kept": {}}}):
                 path.write_text(json.dumps({**result, **change}))
                 codes.append(self.main(directory, "ops", ops())[0])
-            self.assertEqual(codes, [0, 1, 0])
+            self.assertEqual(codes, [0, 1, 0, 0])
 
     def test_main_error_wakes_and_keeps_state(self):
         with tempfile.TemporaryDirectory() as directory:
