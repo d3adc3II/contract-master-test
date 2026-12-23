@@ -230,10 +230,15 @@ coordinator automation above triages, plans and dispatches.
 ## Checkout sweep
 
 `scripts/sweep_checkouts.py` removes finished task checkouts from `contract-master-tasks`
-([plan](../plans/sweepie.md), [ADR 0002](../adr/0002-scripted-checkout-removal.md)). It is
-a plain script, not a bot. It only reports unless it gets `--delete`, keeps anything it
-cannot check, and never removes a workspace or an ownership row. After a removal it hides
-the checkout's project in Orca, because Orca has no command that forgets one.
+and clean finished or stale non-root branch workspaces across Orca-registered repositories
+([plan](../plans/sweepie.md), [ADR 0002](../adr/0002-scripted-checkout-removal.md),
+[ADR 0003](../adr/0003-scripted-workspace-cleanup.md)). It is a plain script, not a bot.
+It only reports unless given `--delete` (task checkouts) or `--delete-workspaces` (non-root
+branch workspaces; `--skip-repo <name>` opts a repository out), keeps anything it cannot
+check, and never removes root checkouts, folder workspaces, or ownership rows. After a task
+checkout removal it hides the checkout's project in Orca, because Orca has no command that
+forgets one; non-root branch workspaces are removed with `orca worktree rm` (adding
+`--delete-branch` when the PR merged or closed).
 
 A systemd user timer on RH3 runs it on the 1st, 11th and 21st at 07:00 Singapore time.
 Install it once, from the trusted checkout:
@@ -246,11 +251,12 @@ systemctl --user start sweepie.service   # first report
 ```
 
 The result is `~/.local/state/contract-master/sweep-result.json`: `removable`, `removed`,
-`kept` with a reason for each, `idle` workspaces (no file change for 14 days) and
+`kept` with a reason for each, `workspaces` (`removable`, `removed`, `kept`), `idle`
+workspaces (root checkouts and folder workspaces with no file change for 14 days) and
 `disk_free_gb`. It is saved after each removal, so a killed run still shows what it removed. The
 `ops` precheck turns it into findings for Sweepie: `sweep:never-ran`, `sweep:missed` (no
 run for 12 days), `sweep:failed`, `sweep:not-hidden:<n>` and `sweep:list:<digest>`, which
-changes when a list does. Sweepie then reads the file and reports it.
+changes when any task checkout or workspace list does. Sweepie then reads the file and reports it.
 
 After two reported runs the owner turns removal on with `systemctl --user edit
 sweepie.service`:
@@ -258,7 +264,7 @@ sweepie.service`:
 ```ini
 [Service]
 ExecStart=
-ExecStart=/usr/bin/python3 scripts/sweep_checkouts.py --delete
+ExecStart=/usr/bin/python3 scripts/sweep_checkouts.py --delete --delete-workspaces
 ```
 
 ## Orca upgrades on RH3

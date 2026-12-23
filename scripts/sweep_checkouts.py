@@ -1,12 +1,16 @@
 #!/usr/bin/env python3
-"""Remove finished task checkouts, and list what was kept and which workspaces sit idle.
+"""Remove finished task checkouts and clean old workspaces, and list what was kept or sits idle.
 
-Design: docs/plans/sweepie.md, docs/adr/0002-scripted-checkout-removal.md. Reports only unless --delete is given.
-A checkout is removed only when the manager's record shows its work finished, GitHub holds every commit in it,
-nothing in it is uncommitted or in use, and no file in it changed for 7 days. Anything that cannot be checked is
-kept. The result goes to sweep-result.json in the state directory, which `bot_precheck.py ops` reports.
+Design: docs/plans/sweepie.md, docs/adr/0002-scripted-checkout-removal.md,
+docs/adr/0003-scripted-workspace-cleanup.md. Reports only unless --delete (for task checkouts)
+or --delete-workspaces (for non-root branch workspaces) is given.
+A task checkout is removed only when the manager's record shows its work finished, GitHub holds every commit in it,
+nothing in it is uncommitted or in use, and no file in it changed for 7 days. A non-root branch workspace is removed
+only when it is clean (only regenerable ignored files), every local commit is on GitHub, nothing is in use, and it
+either has a merged/closed PR untouched for 1+ day or no open PR untouched for 14+ days. Anything that cannot be
+checked is kept. The result goes to sweep-result.json in the state directory, which `bot_precheck.py ops` reports.
 
-    python3 scripts/sweep_checkouts.py [--delete]
+    python3 scripts/sweep_checkouts.py [--delete] [--delete-workspaces] [--skip-repo NAME ...]
 """
 import argparse
 import json
@@ -29,9 +33,11 @@ DEFAULT_STATE = Path.home() / ".local/state/contract-master"
 RESULT = "sweep-result.json"
 DAY = 86400
 QUIET_DAYS = 7
+WORKSPACE_FINISHED_DAYS = 1
 IDLE_DAYS = 14
 FINISHED_TASK = ("done", "superseded")
 FINISHED_REVIEW = ("done", "closed")
+FINISHED_PR = ("MERGED", "CLOSED")
 COMMIT_KEYS = ("output_commit", "accepted_commit", "merged_commit", "reviewed_commit", "head_sha", "commit")
 REGENERABLE = ("__pycache__", "node_modules", "dist")
 SHA = re.compile(r"[0-9a-f]{40}")
@@ -159,9 +165,26 @@ def newest_change(path, skip=".git"):
     for directory, names, files in os.walk(path, onerror=fail):
         names[:] = [name for name in names if name != skip]
         for name in names + files:
+            if name == skip:
+                continue
             newest = max(newest, os.lstat(os.path.join(directory, name)).st_mtime)
-    logs = os.path.join(path, ".git", "logs")
-    return max(newest, newest_change(logs, skip="remotes")) if os.path.isdir(logs) else newest
+    logs = git_logs_dir(path)
+    return max(newest, newest_change(logs, skip="remotes")) if logs and os.path.isdir(logs) else newest
+
+
+def git_logs_dir(path):
+    """Return the local Git logs directory for a full clone or linked worktree, or None."""
+    dot_git = os.path.join(path, ".git")
+    if os.path.isdir(dot_git):
+        return os.path.join(dot_git, "logs")
+    if os.path.isfile(dot_git):
+        try:
+            git_dir = git(path, "rev-parse", "--git-dir").strip()
+        except (OSError, subprocess.SubprocessError):
+            return None
+        resolved = git_dir if os.path.isabs(git_dir) else os.path.normpath(os.path.join(path, git_dir))
+        return os.path.join(resolved, "logs")
+    return None
 
 
 def within(path, parent):
@@ -218,6 +241,72 @@ def check_published(path, slug, github):
     missing = sorted(held - github.commits(slug))
     if missing:
         raise Keep("{} commits not on GitHub, such as {}".format(len(missing), missing[0][:12]))
+
+
+def check_workspace_published(path, slug, branch_name, github):
+    """For a linked worktree (shared object store), verify HEAD is on GitHub and no stash belongs to it."""
+    head = git(path, "rev-parse", "HEAD").strip()
+    if head not in github.commits(slug):
+        raise Keep("HEAD {} is not on GitHub".format(head[:12]))
+    stashes = git(path, "stash", "list", "--format=%P\t%s").splitlines()
+    for line in stashes:
+        parents, _, subject = line.partition("\t")
+        if head in parents.split() or (branch_name and "on " + branch_name + ":" in subject):
+            raise Keep("has a stash")
+    return head
+
+
+def workspace_slug(path):
+    """GitHub owner/repo slug from a workspace's origin remote."""
+    try:
+        url = git(path, "remote", "get-url", "origin").strip()
+    except subprocess.CalledProcessError as exc:
+        raise Keep("no origin remote") from exc
+    match = SLUG.search(url)
+    if not match:
+        raise Keep("origin is not a GitHub repository")
+    return match.group(1)
+
+
+def workspace_prs(run, slug, branch_name, cache):
+    """Fetch PRs for (slug, branch_name) once per run via `gh pr list`."""
+    key = (slug, branch_name)
+    if key not in cache:
+        raw = run(["gh", "pr", "list", "--repo", slug, "--head", branch_name,
+                   "--state", "all", "--json", "number,state,headRefOid", "--limit", "20"])
+        cache[key] = json.loads(raw)
+    return cache[key]
+
+
+def check_workspace(row, now, busy, live, github, run, pr_cache, skip_repos):
+    """Return (reason, delete_branch) if a non-root branch workspace is safe to remove, else raise Keep."""
+    path = Path(row["path"])
+    repo_name = row.get("repo") or ""
+    if repo_name in skip_repos:
+        raise Keep("repo opted out")
+    if not (path / ".git").is_file():
+        raise Keep("not a linked worktree")
+    if any(within(used, str(path)) for used in list(busy()) + live):
+        raise Keep("in use by a process or terminal")
+    check_clean(path)
+    slug = workspace_slug(path)
+    branch_ref = row.get("branch") or ""
+    branch_name = branch_ref[len("refs/heads/"):] if branch_ref.startswith("refs/heads/") else ""
+    head = check_workspace_published(path, slug, branch_name, github)
+    age = now - newest_change(path)
+    if branch_name:
+        prs = workspace_prs(run, slug, branch_name, pr_cache)
+        if any(pr.get("state") == "OPEN" for pr in prs):
+            raise Keep("has an open PR")
+        matched = [pr for pr in prs if pr.get("state") in FINISHED_PR and pr.get("headRefOid") == head]
+        if matched:
+            if age < WORKSPACE_FINISHED_DAYS * DAY:
+                raise Keep("finished PR, changed in the last {} day(s)".format(WORKSPACE_FINISHED_DAYS))
+            pr = matched[0]
+            return "finished (PR #{} {})".format(pr["number"], pr["state"].lower()), True
+    if age < IDLE_DAYS * DAY:
+        raise Keep("changed in the last {} days".format(IDLE_DAYS))
+    return "stale (no open PR, untouched {}+ days)".format(IDLE_DAYS), False
 
 
 def borrowed(paths):
@@ -294,7 +383,45 @@ def sweep(run, args, now, remote, busy, outcome, save):
             if not hide(run, [project["id"] for project in projects if project["path"] == name]):
                 outcome["not_hidden"].append(name)
             save()
-    outcome["idle"] = idle_workspaces(known, root, now)
+
+        pr_cache = {}
+        skip_repos = set(args.skip_repo)
+        branch_workspaces = sorted(
+            (row for row in listing["worktrees"]
+             if row.get("workspaceKind") == "git"
+             and row.get("isMainWorktree") is False
+             and not within(row["path"], str(root))),
+            key=lambda row: row["path"],
+        )
+        handled_workspaces = set()
+        for row in branch_workspaces:
+            name = row["path"]
+            handled_workspaces.add(name)
+            try:
+                check_workspace(row, now, busy, live, github, run, pr_cache, skip_repos)
+                # Second pass after GitHub/PR fetch to guard against concurrent edits or sessions.
+                reason, delete_branch = check_workspace(row, now, busy, live, github, run, pr_cache, skip_repos)
+            except Keep as why:
+                outcome["workspaces"]["kept"][name] = str(why)
+                continue
+            except (OSError, ValueError, KeyError, RuntimeError, subprocess.SubprocessError) as error:
+                outcome["workspaces"]["kept"][name] = "could not check: " + type(error).__name__
+                continue
+            if not args.delete_workspaces:
+                outcome["workspaces"]["removable"][name] = reason
+                continue
+            cmd = [orca(), "worktree", "rm", "--worktree", "path:" + name]
+            if delete_branch:
+                cmd.append("--delete-branch")
+            cmd.append("--json")
+            try:
+                result_of(run, cmd)
+            except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
+                outcome["workspaces"]["kept"][name] = "removal failed: " + type(error).__name__
+                continue
+            outcome["workspaces"]["removed"].append(name)
+            save()
+    outcome["idle"] = idle_workspaces(known - handled_workspaces, root, now)
 
 
 def idle_workspaces(paths, root, now):
@@ -312,15 +439,21 @@ def idle_workspaces(paths, root, now):
 
 def main(argv=None, run=None, now=None, remote=None, busy=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--delete", action="store_true", help="remove what passes every check")
+    parser.add_argument("--delete", action="store_true", help="remove task checkouts that pass every check")
+    parser.add_argument("--delete-workspaces", action="store_true",
+                        help="remove non-root branch workspaces that pass every check")
+    parser.add_argument("--skip-repo", action="append", default=[],
+                        help="repository name to opt out of workspace auto-cleanup (repeatable)")
     parser.add_argument("--root", default=str(CHECKOUTS))
     parser.add_argument("--state-dir", default=str(DEFAULT_STATE))
     parser.add_argument("--registry", default=str(ROOT / "config/registry.json"))
     args = parser.parse_args(argv)
     now = time.time() if now is None else now
-    outcome = {"ran_at": now, "delete": args.delete, "error": "the run did not finish",
+    outcome = {"ran_at": now, "delete": args.delete, "delete_workspaces": args.delete_workspaces,
+               "error": "the run did not finish",
                "disk_free_gb": shutil.disk_usage(args.root).free // 2 ** 30,
-               "removable": [], "removed": [], "not_hidden": [], "kept": {}, "idle": []}
+               "removable": [], "removed": [], "not_hidden": [], "kept": {}, "idle": [],
+               "workspaces": {"removable": {}, "removed": [], "kept": {}}}
     state = Path(args.state_dir)
     state.mkdir(parents=True, exist_ok=True)
 
