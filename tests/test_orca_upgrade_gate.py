@@ -546,6 +546,51 @@ class UnfreezeTests(GateCase):
         self.assertEqual(host.edits(), [])
 
 
+class GatedVersionTests(GateCase):
+    """The state keeps `gated`, the last version upgraded through the gate, so Sweepie can report one that was not."""
+
+    def frozen(self, before):
+        """RH3 on `before`, whatever installed it, frozen for the swap to NEW; the last gated version is OLD."""
+        (self.dir / "orca-upgrade.json").write_text(json.dumps({"target": OLD, "outcome": "done", "frozen": False}))
+        host = Host(**{"orca --version": before + "\n"})
+        self.assertEqual(self.main(host, "freeze", "--target", NEW)[0], 0)
+        return host
+
+    def unfreeze(self, host, running, target):
+        host.answers.update({"orca --version": running + "\n", "orca status --json": status(running)})
+        return self.main(host, "unfreeze", "--target", target)[0]
+
+    def test_only_a_finished_upgrade_becomes_the_gated_version(self):
+        host = self.frozen(OLD)
+        self.assertEqual(self.state()["gated"], OLD)
+        self.assertEqual(self.unfreeze(host, NEW, NEW), 0)
+        self.assertEqual(self.state()["gated"], NEW)
+
+    def test_a_refusal_keeps_the_gated_version(self):
+        (self.dir / "orca-upgrade.json").write_text(json.dumps({"target": OLD, "outcome": "done", "frozen": False}))
+        self.assertEqual(self.main(Host(doctor=FAILED), "freeze", "--target", NEW)[0], 1)
+        self.assertEqual((self.state()["outcome"], self.state()["gated"]), ("refused", OLD))
+
+    def test_a_rollback_to_a_version_that_skipped_the_gate_does_not_make_it_gated(self):
+        host = self.frozen("1.4.313")
+        self.assertEqual(self.unfreeze(host, "1.4.313", "1.4.313"), 0)
+        self.assertEqual((self.state()["outcome"], self.state()["gated"]), ("done", OLD))
+
+    def test_a_rollback_after_the_first_freeze_ever_names_no_gated_version(self):
+        host = Host()
+        self.main(host, "freeze", "--target", NEW)
+        self.assertEqual(self.unfreeze(host, OLD, OLD), 0)
+        self.assertEqual(self.main(host, "freeze", "--target", NEW)[0], 0)
+        self.assertIsNone(self.state()["gated"])
+
+    def test_a_mistyped_unfreeze_does_not_forget_what_the_swap_was_for(self):
+        host = self.frozen(OLD)
+        self.assertEqual(self.unfreeze(host, NEW, "1.4.351"), 1)
+        self.assertEqual((self.state()["frozen_for"], self.state()["gated"]), (NEW, OLD))
+        self.assertEqual(self.unfreeze(host, NEW, NEW), 0)
+        self.assertEqual(self.state()["gated"], NEW)
+
+
 class RecordProbeTests(GateCase):
     def setUp(self):
         super().setUp()

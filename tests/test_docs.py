@@ -50,6 +50,10 @@ class OrcaUpgradeGateDocsTests(unittest.TestCase):
         self.assertIn("`unfreeze` after the readiness check passes", orca)
         self.assertIn("After a rollback, or a stop failure, it does not unfreeze", orca)
         self.assertNotIn("OrcaUP's swap script does not call the gate yet", orca)
+        self.assertIn("scripts/orcaup/rh3-swap.sh /opt/orca/rh3-swap.sh", orca)
+        self.assertIn("systemd-run --collect --unit=orcaup-rh3-swap", orca)
+        self.assertIn("never copy or edit an older one from `/opt/orca`", orca)
+        self.assertIn("upgrade:ungated:rh3=<version>", orca)
         self.assertIn("OrcaUP swap", flat(read("docs/policies/workflow.md")))
         workflow = flat(read("docs/policies/workflow.md"))
         self.assertNotIn("not connected yet", workflow)
@@ -61,7 +65,7 @@ class OrcaUpgradeGateDocsTests(unittest.TestCase):
         plan = flat(read("docs/plans/host-maintenance-bot.md"))
         self.assertIn("scripts/orca_upgrade_gate.py", plan)
         self.assertIn("2026-12-19 alma-worker probe passed and was recorded", plan)
-        self.assertIn("swap script on RH3 calls the gate", plan)
+        self.assertIn("scripts/orcaup/rh3-swap.sh", plan)
         self.assertNotIn("It has not yet run against a real Dispatch", plan)
 
 
