@@ -50,7 +50,8 @@ class ReadinessTests(unittest.TestCase):
             self.assertFalse(within(path, policy["allowed_scope"]), path)
         for path in ("docs/x.md", "build/README.md", "bootserver/answer/answer/render.py",
                      "bootserver/answer/tests/test_app.py",
-                     "ansible/roles/base/tasks/main.yml", "ansible/site.yml"):
+                     "ansible/roles/base/tasks/main.yml", "ansible/site.yml",
+                     "ansible/worker.yml", "ansible/openbot.yml"):
             self.assertTrue(within(path, policy["allowed_scope"]), path)
         # Checks never read real secrets: lint gets a throwaway vault password.
         argv = " ".join(" ".join(check["argv"]) for check in policy["checks"].values())
