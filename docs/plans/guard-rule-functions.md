@@ -9,7 +9,7 @@ Follows [the option helper](guard-option-helper.md) (D3S-305) and [the closed ga
 
 ## Why
 
-`contract_master/guard.py` changes when a rule or a tool is added, and each addition made one of two
+`contract_master/guard.py` changes when a rule or a tool is added, and each new rule made one of two
 functions longer: `check` had 20 independent paths and `_check_words` had 22. The Linear and GitHub
 branches of `check` also repeated the same steps.
 
@@ -17,12 +17,12 @@ branches of `check` also repeated the same steps.
 
 The guard gives the same answer as before, reason included.
 
-- `_check_words` unwraps the command, refuses the database and a raw verifier run, then asks one
-  function per rule: git, `bash -c`, gh, Orca Linear writes, a handoff to Claude, `worker-start`.
+- `_check_words` unwraps the command, refuses the manager database, then asks one function per rule:
+  a raw verifier run, git, `bash -c`, gh, Orca Linear writes, a handoff to Claude, `worker-start`.
   The first reason wins, so the order stays visible in one place.
 - `check` passes subagents to `_check_agent` and every MCP tool to `_check_mcp`, which holds the
   Linear and GitHub read lists.
-- A new rule is one function and one line.
+- A new rule on a command is one function and one line.
 
 ## Rejected
 

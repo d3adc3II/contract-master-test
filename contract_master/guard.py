@@ -240,14 +240,18 @@ def _check_words(words, root):
     program, rest = Path(words[0]).name, words[1:]
     if _touches_database(words, program):
         return RAW_DATABASE
-    if program == "agy" or (program == "codex" and CODEX_RUN_SUBCOMMANDS & set(rest)):
-        return RAW_VERIFIER
-    return (_check_git(program, rest)
+    return (_check_raw_verifier(program, rest)
+            or _check_git(program, rest)
             or _check_shell(program, rest, root)
             or _check_gh(program, rest)
             or _check_orca_linear(words)
             or _check_claude_handoff(words)
             or _check_worker_start(words, root))
+
+
+def _check_raw_verifier(program, rest):
+    raw = program == "agy" or (program == "codex" and CODEX_RUN_SUBCOMMANDS & set(rest))
+    return RAW_VERIFIER if raw else None
 
 
 def _check_git(program, rest):
