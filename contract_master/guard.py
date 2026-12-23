@@ -140,23 +140,32 @@ def check(event, root=ROOT):
     tool = event.get("tool_name")
     tool_input = event.get("tool_input") or {}
     if tool in AGENT_TOOLS:
-        kind = tool_input.get("subagent_type") or "general-purpose"
-        if kind in READ_ONLY_AGENTS:
-            return None
-        return ("Blocked a " + kind + " subagent: only read-only subagents (" + ", ".join(sorted(READ_ONLY_AGENTS))
-                + ") run in a coordinator turn. " + HANDOFF)
-    if (tool or "").startswith("mcp__") and "linear" in tool.lower():
-        name = tool.rsplit("__", 1)[-1]
-        return None if name in LINEAR_READ_TOOLS or name.startswith(LINEAR_READ_PREFIXES) else LINEAR_WRITE
-    if (tool or "").startswith("mcp__") and "github" in tool.lower():
-        name = tool.rsplit("__", 1)[-1]
-        return None if name in GITHUB_READ_TOOLS or name.startswith(GITHUB_READ_PREFIXES) else GITHUB_WRITE
+        return _check_agent(tool_input.get("subagent_type") or "general-purpose")
+    if (tool or "").startswith("mcp__"):
+        return _check_mcp(tool)
     if tool == "Workflow":
         return "Blocked a Workflow: its script can start subagents that are not read-only. " + HANDOFF
     if tool in EDIT_TOOLS:
         return _check_edit(tool_input.get("file_path") or tool_input.get("notebook_path"), event.get("cwd"))
     if tool in COMMAND_TOOLS:
         return _check_command(tool_input.get("command") or "", root)
+    return None
+
+
+def _check_agent(kind):
+    if kind in READ_ONLY_AGENTS:
+        return None
+    return ("Blocked a " + kind + " subagent: only read-only subagents (" + ", ".join(sorted(READ_ONLY_AGENTS))
+            + ") run in a coordinator turn. " + HANDOFF)
+
+
+def _check_mcp(tool):
+    """Only known reads of a Linear or GitHub MCP server pass; tools of other servers are not checked."""
+    name = tool.rsplit("__", 1)[-1]
+    if "linear" in tool.lower():
+        return None if name in LINEAR_READ_TOOLS or name.startswith(LINEAR_READ_PREFIXES) else LINEAR_WRITE
+    if "github" in tool.lower():
+        return None if name in GITHUB_READ_TOOLS or name.startswith(GITHUB_READ_PREFIXES) else GITHUB_WRITE
     return None
 
 
@@ -231,32 +240,51 @@ def _check_words(words, root):
     program, rest = Path(words[0]).name, words[1:]
     if _touches_database(words, program):
         return RAW_DATABASE
-    if program == "agy" or (program == "codex" and CODEX_RUN_SUBCOMMANDS & set(rest)):
-        return RAW_VERIFIER
-    if program == "git":
-        after = _skip_options(rest, GIT_OPTIONS_WITH_VALUE)
-        if after and after[0] in ("commit", "push"):
-            return "Blocked git " + after[0] + ". " + HANDOFF
-    if program in SHELLS:
-        reason = _check_command(_shell_script(rest), root)
-        if reason:
-            return reason
-    if program == "gh":
-        after = _skip_options(rest, GH_OPTIONS_WITH_VALUE)
-        if after[:1] == ["pr"] and _skip_options(after[1:], GH_OPTIONS_WITH_VALUE)[:1] == ["merge"]:
-            return "Blocked gh pr merge: only the Codex App merges, through codex-merge or review-merge."
-    if _is_orca(words[0]):
-        # Global options may precede the group, so find it; an unknown word after it fails closed.
-        if "linear" in rest:
-            after = _skip_options(rest[rest.index("linear") + 1:], ORCA_VALUE_OPTIONS, HELP_OPTIONS)
-            if after and after[0] not in LINEAR_READ_COMMANDS:
-                return LINEAR_WRITE
+    return (_check_raw_verifier(program, rest)
+            or _check_git(program, rest)
+            or _check_shell(program, rest, root)
+            or _check_gh(program, rest)
+            or _check_orca_linear(words)
+            or _check_claude_handoff(words)
+            or _check_worker_start(words, root))
+
+
+def _check_raw_verifier(program, rest):
+    raw = program == "agy" or (program == "codex" and CODEX_RUN_SUBCOMMANDS & set(rest))
+    return RAW_VERIFIER if raw else None
+
+
+def _check_git(program, rest):
+    after = _skip_options(rest, GIT_OPTIONS_WITH_VALUE) if program == "git" else []
+    if after and after[0] in ("commit", "push"):
+        return "Blocked git " + after[0] + ". " + HANDOFF
+    return None
+
+
+def _check_shell(program, rest, root):
+    return _check_command(_shell_script(rest), root) if program in SHELLS else None
+
+
+def _check_gh(program, rest):
+    after = _skip_options(rest, GH_OPTIONS_WITH_VALUE) if program == "gh" else []
+    if after[:1] == ["pr"] and _skip_options(after[1:], GH_OPTIONS_WITH_VALUE)[:1] == ["merge"]:
+        return "Blocked gh pr merge: only the Codex App merges, through codex-merge or review-merge."
+    return None
+
+
+def _check_orca_linear(words):
+    # Global options may precede the group, so find it; an unknown word after it fails closed.
+    if not _is_orca(words[0]) or "linear" not in words[1:]:
+        return None
+    after = _skip_options(words[words.index("linear", 1) + 1:], ORCA_VALUE_OPTIONS, HELP_OPTIONS)
+    return LINEAR_WRITE if after and after[0] not in LINEAR_READ_COMMANDS else None
+
+
+def _check_claude_handoff(words):
     for name in ("--agent", "--provider"):
         value = _flag(words, name)
         if value and value.lower().startswith("claude"):
             return "Blocked " + name + " " + value + ": Claude does not hand work to Claude. " + HANDOFF
-    if _is_worker_start(words):
-        return _check_worker_start(words, root)
     return None
 
 
@@ -347,6 +375,8 @@ def _is_worker_start(words):
 
 
 def _check_worker_start(words, root):
+    if not _is_worker_start(words):
+        return None
     try:
         runners = allowed_runners(root)
     except (OSError, ValueError) as error:
