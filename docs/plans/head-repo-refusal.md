@@ -13,13 +13,15 @@ Follows [the field checks](github-reply-checks.md) (D3S-318), which left this cr
 - a command such as `codex-merge` ends in a traceback instead of its JSON error;
 - a scan already keeps going, but its `retry` row says "'str' object has no attribute 'get'".
 
-An empty value of the wrong type, such as `""`, counted as no head repository, so the PR was
-recorded as a fork. None of this has been seen in a real reply.
+An empty value of the wrong type, such as `""`, counted as no head repository. A governance scan
+could then refuse the PR as a fork, and other commands went on. None of this has been seen in a real
+reply.
 
 ## Design
 
 `parse_pull` reads `head.repo` through `_or_empty`, inside the `try` that refuses the reply. Missing
-and null still mean no head repository: GitHub sends null when the fork was deleted.
+and null still mean no head repository: GitHub sends null when the fork was deleted. Every command
+that reads the PR now refuses the other values, including the ones that never use `head.repo`.
 
 ## Not in this change
 

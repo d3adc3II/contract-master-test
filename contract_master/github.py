@@ -46,14 +46,14 @@ def parse_pull(value):
     """One PR reply, single or list endpoint, as a `Pull`; ProviderError when it cannot be read."""
     try:
         number, state, head, base = _id(value["number"]), _text(value["state"]), value["head"], value["base"]
-        head_sha, base_ref, head_repo = _filled(head["sha"]), _filled(base["ref"]), _or_empty(head.get("repo"))
+        head_sha, base_ref, repo = _filled(head["sha"]), _filled(base["ref"]), _or_empty(head.get("repo"))
     except (KeyError, TypeError):
         raise ProviderError("GitHub PR reply is unreadable; preserve review state") from None
     return Pull(
         number=number, url=value.get("html_url") or value.get("url"), state=state,
         merged=bool(value.get("merged") or value.get("merged_at")), merged_by=_actor(value.get("merged_by")),
         merge_commit_sha=value.get("merge_commit_sha"), closed_at=value.get("closed_at"),
-        head_sha=head_sha, head_ref=head.get("ref"), head_repo=head_repo.get("full_name"),
+        head_sha=head_sha, head_ref=head.get("ref"), head_repo=repo.get("full_name"),
         base_ref=base_ref, author=_actor(value.get("user")) or Actor(None, None),
         draft=bool(value.get("draft")), labels=_label_names(value.get("labels")),
         mergeable_state=value.get("mergeable_state"), changed_files=value.get("changed_files"),
