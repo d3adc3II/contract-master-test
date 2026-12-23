@@ -85,6 +85,17 @@ def forced(config, pull_requests):
     return force
 
 
+def settings(config, repos, live, pull_requests):
+    """All of Renovate's configuration for one run: only a live run may write, only a pull-request run has rules."""
+    told = {"platform": "github", "repositories": repos, "onboarding": False, "requireConfig": "required",
+            "exitCodeForErrors": True, "force": forced(config, pull_requests)}
+    if pull_requests and config["pull_request_rules"]:
+        told["packageRules"] = config["pull_request_rules"]
+    if not live:
+        told["dryRun"] = "full"
+    return told
+
+
 def text(output):
     return output.decode(errors="replace") if isinstance(output, bytes) else output or ""
 
@@ -96,22 +107,16 @@ def save(path, output):
         handle.write(output)
 
 
-def execute(config, label, repos, token, live, force, rules, logs, run):
+def execute(image, label, token, told, logs, run):
     """Run the container; return its log lines and the reasons the run itself failed."""
-    settings = {"platform": "github", "repositories": repos, "onboarding": False, "requireConfig": "required",
-                "exitCodeForErrors": True, "force": force}
-    if rules:
-        settings["packageRules"] = rules
-    if not live:
-        settings["dryRun"] = "full"
-    env = dict(os.environ, RENOVATE_TOKEN=token, RENOVATE_CONFIG=json.dumps(settings), LOG_FORMAT="json",
+    env = dict(os.environ, RENOVATE_TOKEN=token, RENOVATE_CONFIG=json.dumps(told), LOG_FORMAT="json",
                LOG_LEVEL=os.environ.get("RENOVATE_RUN_LOG_LEVEL") or "info")
     name = "renovate-" + label
     # Variables are passed by name, so the token is in no argument list. Rootless podman cannot create a
     # systemd cgroup from an Orca session.
     argv = ["podman", "run", "--rm", "--name", name, "--cgroups=disabled", "--cap-drop=all",
             "--security-opt=no-new-privileges", "--env", "RENOVATE_TOKEN", "--env", "RENOVATE_CONFIG",
-            "--env", "LOG_FORMAT", "--env", "LOG_LEVEL", config["image"]]
+            "--env", "LOG_FORMAT", "--env", "LOG_LEVEL", image]
     errors = []
     try:
         result = run(argv, env=env, capture_output=True, text=True, timeout=TIMEOUT_SECONDS, check=False)
@@ -208,9 +213,8 @@ def run_lane(config, live, logs, report, installation, label, names, pull_reques
         try:
             token = mint(config["app"], installation["installation_id"], names, live, pull_requests, http,
                          key_reader, signer)
-            rules = config["pull_request_rules"] if pull_requests else None
-            lines, errors = execute(config, label, repos, token, live, forced(config, pull_requests), rules, logs,
-                                    run)
+            lines, errors = execute(config["image"], label, token, settings(config, repos, live, pull_requests),
+                                    logs, run)
         except (ProviderError, OSError, subprocess.SubprocessError) as exc:
             errors.append(str(exc))
         errors += messages([line for line in lines if line.get("repository") not in repos],
