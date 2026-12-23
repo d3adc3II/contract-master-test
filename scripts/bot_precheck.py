@@ -141,7 +141,9 @@ def worker_findings(run, rh3):
 
 def gated_version(state):
     """The last version RH3 was upgraded to through the gate; a state from before D3S-312 names it only when `done`."""
-    return state.get("gated") or (state["target"] if state.get("outcome") == "done" else None)
+    if "gated" in state:
+        return state["gated"]
+    return state["target"] if state.get("outcome") == "done" else None
 
 
 def upgrade_findings(path, run):

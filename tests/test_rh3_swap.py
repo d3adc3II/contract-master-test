@@ -25,9 +25,15 @@ STAND_INS = {
   *"status --json"*) cat "$STATUS" ;;
   *"/orca-linux.AppImage --version") echo "some GPU noise 9.9.9" >&2; echo "$INSTALLED" ;;
 esac''',
-    "install": 'echo "install" >>"$CALLS"; cp "${@: -2:1}" "${@: -1}"',
+    "install": 'echo "install" >>"$CALLS"; [[ "$*" != *"${INSTALL_FAILS:-nothing}"* ]] && /bin/cp "${@: -2:1}" "${@: -1}"',
+    # A failing copy leaves half a file behind, as a full disk does.
+    "cp": '''if [[ "$*" == *"${COPY_FAILS:-nothing}"* ]]; then
+  [[ -d "${@: -1}" ]] || echo partial >"${@: -1}"; exit 1
+fi
+exec /bin/cp "$@"''',
     "restorecon": ":",
     "sleep": ":",
+    "seq": "echo 1 2 3",  # health checks before giving up
 }
 
 
@@ -91,10 +97,41 @@ class SwapTests(unittest.TestCase):
 
     def test_unhealthy_start_rolls_back_and_stays_frozen(self):
         code, calls, result = self.swap(running=OLD)
-        self.assertEqual(calls, ["gate freeze --target " + NEW, "systemctl stop", "install", "systemctl start",
-                                 "systemctl stop", "install", "systemctl start"])
+        self.assertEqual((code, calls), (1, ["gate freeze --target " + NEW, "systemctl stop", "install",
+                                             "systemctl start", "systemctl stop", "install", "systemctl start"]))
         self.assertTrue(result.startswith("RESULT=ROLLED_BACK_TO_" + OLD), result)
         self.assertEqual(self.installed(), b"old appimage")
+
+    def test_failed_backup_installs_nothing_and_a_retry_makes_a_whole_one(self):
+        for copied in ("orca.db", "orca-linux.AppImage"):
+            with self.subTest(copied=copied):
+                self.setUp()
+                code, calls, result = self.swap(COPY_FAILS=copied)
+                self.assertEqual((code, calls), (1, ["gate freeze --target " + NEW, "systemctl stop",
+                                                     "systemctl start"]))
+                self.assertTrue(result.startswith("RESULT=ABORTED_BACKUP_FAILED (host unchanged on " + OLD), result)
+                self.assertEqual(self.installed(), b"old appimage")
+                self.assertEqual(self.swap()[0], 0)
+                self.assertEqual([path.read_bytes() for path in self.opt.glob("*.pre-" + NEW + "-*")],
+                                 [b"old appimage"])
+                self.assertEqual([path.read_text() for path in self.opt.glob("rh3-state-pre-*/*")], ["state"])
+
+    def test_failed_install_puts_the_old_version_back(self):
+        code, calls, result = self.swap(INSTALL_FAILS=".staged-" + NEW, running=OLD)
+        self.assertEqual((code, calls[-1]), (1, "systemctl start"))
+        self.assertTrue(result.startswith("RESULT=ABORTED_INSTALL_FAILED_ROLLED_BACK_TO_" + OLD), result)
+        self.assertEqual(self.installed(), b"old appimage")
+
+    def test_a_rollback_is_only_reported_when_the_old_version_is_healthy_again(self):
+        cases = {"old version never ready": {"running": "1.0.0"}, "old version not restored": {
+            "running": OLD, "INSTALL_FAILS": "orca-linux.AppImage"}}
+        for name, broken in cases.items():
+            with self.subTest(name):
+                self.setUp()
+                code, calls, result = self.swap(**broken)
+                self.assertEqual(code, 1)
+                self.assertTrue(result.startswith("RESULT=ROLLBACK_FAILED"), result)
+                self.assertNotIn("gate unfreeze --target " + NEW, calls)
 
     def test_failed_stop_leaves_the_host_unchanged_and_frozen(self):
         code, calls, result = self.swap(STOP_FAILS="1")

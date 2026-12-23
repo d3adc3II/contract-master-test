@@ -576,6 +576,13 @@ class GatedVersionTests(GateCase):
         self.assertEqual(self.unfreeze(host, "1.4.313", "1.4.313"), 0)
         self.assertEqual((self.state()["outcome"], self.state()["gated"]), ("done", OLD))
 
+    def test_a_rollback_after_the_first_freeze_ever_names_no_gated_version(self):
+        host = Host()
+        self.main(host, "freeze", "--target", NEW)
+        self.assertEqual(self.unfreeze(host, OLD, OLD), 0)
+        self.assertEqual(self.main(host, "freeze", "--target", NEW)[0], 0)
+        self.assertIsNone(self.state()["gated"])
+
     def test_a_mistyped_unfreeze_does_not_forget_what_the_swap_was_for(self):
         host = self.frozen(OLD)
         self.assertEqual(self.unfreeze(host, NEW, "1.4.351"), 1)
