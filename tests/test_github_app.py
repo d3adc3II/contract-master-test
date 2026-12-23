@@ -1,9 +1,12 @@
 import base64
+import http.client
+import io
 import json
 import shutil
 import subprocess
 import tempfile
 import unittest
+import urllib.error
 from pathlib import Path
 from unittest import mock
 
@@ -35,6 +38,74 @@ class Transport:
 def app(role="merge", transport=None):
     return github_app.RepoApp(POLICY, role, transport=transport or Transport(), key_reader=lambda ref: KEY,
                               signer=lambda data, key: b"signature")
+
+
+class HttpTests(unittest.TestCase):
+    """`github_app.http` with only the network replaced. The manager keeps its state and retries after a
+    ProviderError; anything else ends a coordinator command in a traceback."""
+
+    def ask(self, method="GET", refusal=None, **response):
+        with mock.patch("urllib.request.urlopen") as urlopen:
+            urlopen.side_effect = refusal
+            urlopen.return_value.__enter__.return_value.read.configure_mock(**response)
+            return github_app.http(method, "/repos/example/repo/pulls/7", None, "token ghs_secret")
+
+    def refused(self, status, read):
+        body = io.BytesIO()
+        body.read = read
+        with self.assertRaises(github_app.GitHubWriteError) as caught:
+            self.ask("PUT", refusal=urllib.error.HTTPError("url", status, "Method Not Allowed", {}, body))
+        self.assertEqual(caught.exception.status, status)
+        return str(caught.exception)
+
+    def test_a_readable_answer_is_its_json_and_an_empty_one_an_empty_object(self):
+        self.assertEqual(self.ask(return_value=b'{"number": 7}'), {"number": 7})
+        self.assertEqual(self.ask(return_value=b"[]"), [])
+        self.assertEqual(self.ask(return_value=b""), {})
+
+    def test_a_write_sends_its_body_as_json_and_a_read_sends_none(self):
+        for body, data, kind in (({"a": 1}, b'{"a": 1}', "application/json"), ({}, b"{}", "application/json"),
+                                 (None, None, None)):
+            with self.subTest(body=body), mock.patch("urllib.request.urlopen") as urlopen:
+                urlopen.return_value.__enter__.return_value.read.return_value = b""
+                github_app.http("PUT", "/x", body, "token t")
+                request = urlopen.call_args[0][0]
+                self.assertEqual((request.data, request.get_header("Content-type")), (data, kind))
+                self.assertEqual((request.get_method(), request.full_url), ("PUT", "https://api.github.com/x"))
+                self.assertEqual(request.get_header("Authorization"), "token t")
+
+    def test_an_unreadable_answer_is_a_provider_error_that_quotes_nothing(self):
+        for name, response in (("not JSON", {"return_value": b"<html>ghs_secret"}),
+                               ("half an object", {"return_value": b'{"token": "ghs_secret'}),
+                               ("not text", {"return_value": b"\xff\xfe\xfa"}),
+                               ("cut off", {"side_effect": http.client.IncompleteRead(b"ghs_secret")}),
+                               ("reset", {"side_effect": ConnectionResetError("ghs_secret")}),
+                               ("no HTTP answer", {"refusal": http.client.BadStatusLine("ghs_secret")}),
+                               ("no connection", {"refusal": urllib.error.URLError("ghs_secret")})):
+            with self.subTest(name):
+                with self.assertRaises(ProviderError) as caught:
+                    self.ask(**response)
+                self.assertNotIsInstance(caught.exception, github_app.GitHubWriteError)
+                self.assertNotIn("ghs_secret", str(caught.exception))
+                self.assertIn("GitHub", str(caught.exception))
+
+    def test_a_refusal_gives_githubs_reason(self):
+        self.assertEqual(self.refused(405, lambda *_: b'{"message": "Required status check is expected"}'),
+                         "GitHub write failed (405): Required status check is expected")
+
+    def test_a_refusal_keeps_its_status_when_its_reason_is_unreadable(self):
+        # The merge routine decides by the status: 405, 409 and 422 are read again, anything else ends the run.
+        def fail(error):
+            def read(*_):
+                raise error
+            return read
+        for name, read in (("not JSON", lambda *_: b"<html>"), ("a list", lambda *_: b"[]"), ("empty", lambda *_: b""),
+                           ("no message", lambda *_: b"{}"), ("empty message", lambda *_: b'{"message": ""}'),
+                           ("not a text", lambda *_: b'{"message": ["x"]}'),
+                           ("cut off", fail(http.client.IncompleteRead(b"{"))),
+                           ("reset", fail(ConnectionResetError())), ("timed out", fail(TimeoutError()))):
+            with self.subTest(name):
+                self.assertEqual(self.refused(405, read), "GitHub write failed (405): Method Not Allowed")
 
 
 class GitHubAppTests(unittest.TestCase):
@@ -73,6 +144,13 @@ class GitHubAppTests(unittest.TestCase):
             self.assertEqual(len([c for c in transport.calls if c[1].endswith("/access_tokens")]), 1)
             self.assertEqual(transport.calls[1][3], "token ghs_secret")
         self.assertNotIn("checks", github_app.PERMISSIONS["pr"])
+
+    def test_a_token_answer_without_a_token_is_refused(self):
+        for answer in ({}, {"token": None}, ["ghs_secret"], "ghs_secret"):
+            with self.subTest(answer=answer):
+                with self.assertRaises(ProviderError) as caught:
+                    app("merge", lambda *_: answer).token()
+                self.assertEqual(str(caught.exception), "GitHub did not return an installation token")
 
     def test_reads_use_the_app_token_through_the_read_module(self):
         transport = Transport()

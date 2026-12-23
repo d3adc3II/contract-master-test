@@ -11,6 +11,7 @@ import subprocess
 import time
 import urllib.error
 import urllib.request
+from http.client import HTTPException
 from .contracts import ContractError, ProviderError
 from . import github
 from .github import repo_name
@@ -138,7 +139,20 @@ def jwt(app_id, key, now=None, signer=sign):
     return body + "." + _b64(signer(body.encode(), key))
 
 
+def _refusal_reason(refusal):
+    """GitHub's own reason for a refused request, or the HTTP one when GitHub's cannot be read."""
+    try:
+        message = json.loads(refusal.read()).get("message")
+    except (OSError, HTTPException, ValueError, AttributeError):
+        message = None
+    return message if message and isinstance(message, str) else str(refusal.reason)
+
+
 def http(method, path, body=None, auth=None):
+    """GitHub's answer to one request, as read from its JSON.
+
+    GitHubWriteError when GitHub refuses; any other ProviderError when no whole answer arrived. After a write
+    that second case leaves open whether GitHub did it, so callers read the state again before they repeat it."""
     data = None if body is None else json.dumps(body).encode()
     request = urllib.request.Request(API + path, method=method, data=data)
     request.add_header("Accept", "application/vnd.github+json")
@@ -151,14 +165,13 @@ def http(method, path, body=None, auth=None):
         with urllib.request.urlopen(request, timeout=45) as response:
             raw = response.read()
     except urllib.error.HTTPError as exc:
-        try:
-            message = json.loads(exc.read() or b"{}").get("message", "")
-        except ValueError:
-            message = ""
-        raise GitHubWriteError(exc.code, message or exc.reason) from None
-    except (urllib.error.URLError, OSError) as exc:
+        raise GitHubWriteError(exc.code, _refusal_reason(exc)) from None
+    except (OSError, HTTPException) as exc:  # URLError is an OSError
         raise ProviderError("GitHub request failed: " + type(exc).__name__) from None
-    return json.loads(raw) if raw else {}
+    try:
+        return json.loads(raw) if raw else {}
+    except ValueError:
+        raise ProviderError("GitHub answer is not readable JSON") from None
 
 
 class RepoApp:
@@ -179,7 +192,8 @@ class RepoApp:
             assertion = jwt(self.app["app_id"], self.key_reader(self.app["key_reference"]), signer=self.signer)
             body = {"repositories": [self.repo.split("/", 1)[1]], "permissions": PERMISSIONS[self.role]}
             path = "/app/installations/" + str(self.app["installation_id"]) + "/access_tokens"
-            value = self.transport("POST", path, body, "Bearer " + assertion).get("token")
+            answer = self.transport("POST", path, body, "Bearer " + assertion)
+            value = answer.get("token") if isinstance(answer, dict) else None
             if not value:
                 raise ProviderError("GitHub did not return an installation token")
             self._token = value
