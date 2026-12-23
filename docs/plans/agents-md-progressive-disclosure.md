@@ -1,7 +1,7 @@
 # AGENTS.md by progressive disclosure
 
 Manual manager change, asked for by the owner in a chat session on 2026-12-19
-(`docs/policies/superpowers.md`, "Manual manager changes"). `AGENTS.md`, the policies
+(`docs/policies/skills.md`, "Manual manager changes"). `AGENTS.md`, the policies
 and the coordinator prompt are outside `governance_review.allowed_paths`, so a person
 merges this PR. Linear: [D3S-264](https://linear.app/d3space/issue/D3S-264),
 created after the merge.

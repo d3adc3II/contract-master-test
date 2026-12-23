@@ -1,6 +1,6 @@
 # cm-docs-sync skill
 
-Manual manager change (`docs/policies/superpowers.md`, "Manual manager changes"). Adds
+Manual manager change (`docs/policies/skills.md`, "Manual manager changes"). Adds
 one project skill and its test; no manager code or registry changes.
 
 ## Inferred purpose

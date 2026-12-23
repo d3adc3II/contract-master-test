@@ -3,7 +3,7 @@
 Manual manager change, I-3 follow-up. The owner decided on 2026-12-12 to skip the
 merged-commit check rerun when the merged tree matches the verified tree, and
 approved D3S-198 the same day. Implemented by Claude in that chat session
-(`docs/policies/superpowers.md`, "Manual manager changes"). The change touches code
+(`docs/policies/skills.md`, "Manual manager changes"). The change touches code
 outside `governance_review.allowed_paths`, so a person merges it.
 
 **Goal:** the done step does not rerun the registry checks when the merged commit has

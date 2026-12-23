@@ -1,7 +1,7 @@
 # cm-plan-contract skill
 
 Manual manager change, dispatched to a Claude worker through Orca on 2026-12-09
-(`docs/policies/superpowers.md`, "Manual manager changes"). Adds one project skill and
+(`docs/policies/skills.md`, "Manual manager changes"). Adds one project skill and
 its test; no manager code changes.
 
 ## Inferred purpose

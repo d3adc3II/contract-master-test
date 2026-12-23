@@ -1,7 +1,7 @@
 # cm-trust-review skill
 
 Manual manager change. Requested by the owner in a chat session on 2026-12-08 and
-implemented by Claude in that session (`docs/policies/superpowers.md`, "Manual manager
+implemented by Claude in that session (`docs/policies/skills.md`, "Manual manager
 changes"). Adds one project skill; no manager code changes.
 
 **Goal:** give Claude a checklist that a security review of a contract-master change

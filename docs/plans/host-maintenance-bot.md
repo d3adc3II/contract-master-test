@@ -1,6 +1,6 @@
 # Host maintenance: Orca drift and dependency updates
 
-Manual manager change (`docs/policies/superpowers.md`, "Manual manager changes").
+Manual manager change (`docs/policies/skills.md`, "Manual manager changes").
 Status: in progress (revised 2026-12-19). Part A (D3S-189) and Part D (D3S-188) are merged;
 Part A2 was redesigned without RH1, which was retired on 2026-12-16, and reduced to a gate
 around the existing OrcaUP swap on 2026-12-17. The 2026-12-19 alma-worker probe passed and

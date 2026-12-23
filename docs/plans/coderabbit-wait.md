@@ -1,7 +1,7 @@
 # Wait up to 20 minutes for CodeRabbit (D3S-181)
 
 Manual manager change, initiative I-3. Decided by the owner in a chat session on
-2026-12-08. Implemented by Claude in that session (`docs/policies/superpowers.md`,
+2026-12-08. Implemented by Claude in that session (`docs/policies/skills.md`,
 "Manual manager changes"). Documentation only.
 
 **Goal:** before verifying a task, the coordinator waits up to 20 minutes (was 10)

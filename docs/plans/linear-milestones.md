@@ -1,6 +1,6 @@
 # Plan: Linear milestones without a new writer
 
-Manual manager change (`docs/policies/superpowers.md`, "Manual manager changes"),
+Manual manager change (`docs/policies/skills.md`, "Manual manager changes"),
 agreed with the owner in a chat on 2026-12-09.
 
 ## Goal
