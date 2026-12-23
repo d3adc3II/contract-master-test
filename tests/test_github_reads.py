@@ -70,6 +70,15 @@ class PullTests(unittest.TestCase):
         with self.assertRaises(ProviderError):
             reads.pull(7)
 
+    def test_a_head_repository_is_an_object_or_absent(self):
+        # GitHub sends null when the fork was deleted.
+        for repo, name in (({"full_name": "fork/repo"}, "fork/repo"), (None, None)):
+            with self.subTest(repo=repo):
+                self.assertEqual(github.parse_pull(pull_json(head={"sha": B, "repo": repo})).head_repo, name)
+        for repo in ("fork/repo", ["fork/repo"], 5, True, "", [], 0, False):
+            with self.subTest(repo=repo), self.assertRaises(ProviderError):
+                github.parse_pull(pull_json(head={"sha": B, "repo": repo}))
+
     def test_only_registered_github_repositories(self):
         for url in ("https://example.com/repo", "https://github.com/example", "https://github.com/a/b/c"):
             with self.subTest(url=url), self.assertRaises(ContractError):
