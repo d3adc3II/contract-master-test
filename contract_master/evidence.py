@@ -45,6 +45,18 @@ def isolation_line(isolation, refused, commit):
             + " " + hosts + "; refused: " + (", ".join(refused) or "none") + "; tree: clone " + commit)
 
 
+# One passing result of `unittest -v`; a test with a docstring prints its name and result on two lines.
+PASSING_TEST = re.compile(r"^test\w* \([\w.]+\)(?:\n[^\n]*)? \.\.\. ok(?:\n|\Z)", re.MULTILINE)
+
+
+def without_passing_tests(output):
+    """`output` without passing unittest results: a verifier prompt must fit one 128 KB argument."""
+    kept, count = PASSING_TEST.subn("", output)
+    if not count:
+        return output
+    return "omitted: " + str(count) + " passing unittest results; all other output is as printed\n" + kept
+
+
 def run_checks(workspace, commit, checks, sandbox=None):
     """(isolation, results) for registered checks at `commit`; raises before any check if isolation fails."""
     sandbox = Sandbox() if sandbox is None else sandbox
@@ -65,7 +77,8 @@ def run_checks(workspace, commit, checks, sandbox=None):
             refused = session.refused()
             refused_all += refused
             results.append({"id": check_id, "commit": commit, "passed": passed,
-                            "evidence": isolation_line(isolation, refused, commit) + "\n" + output})
+                            "evidence": isolation_line(isolation, refused, commit) + "\n"
+                            + without_passing_tests(output)})
     return dict(isolation, refused=sorted(set(refused_all))), results
 
 

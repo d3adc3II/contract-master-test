@@ -12,6 +12,39 @@ from support import DirectSandbox
 
 WRITE_AND_REPORT = ["python3", "-c", "import os; open('planted', 'w').write('x'); print(os.getcwd())"]
 
+SAMPLE_TESTS = '''import sys
+import unittest
+
+
+class Sample(unittest.TestCase):
+    def test_plain_pass(self):
+        pass
+
+    def test_described_pass(self):
+        """A described pass"""
+
+    def test_noisy_pass(self):
+        print("noise from a passing test", file=sys.stderr)
+
+    def test_plain_failure(self):
+        self.fail("plain went wrong")
+
+    def test_described_failure(self):
+        """A described failure"""
+        self.fail("described went wrong")
+
+    def test_error(self):
+        raise RuntimeError("broke")
+
+    @unittest.skip("not here")
+    def test_skipped(self):
+        pass
+
+    @unittest.expectedFailure
+    def test_expected(self):
+        self.fail("known")
+'''
+
 
 class EvidenceFixture(unittest.TestCase):
     def setUp(self):
@@ -78,6 +111,38 @@ class InspectCheckoutTests(EvidenceFixture):
                                 " tree: clone " + self.output)
         self.assertEqual(result["isolation"]["refused"], ["evil.example:443 (not allowlisted)"])
         self.assertEqual(result["isolation"]["mechanism"], "direct")
+
+    def evidence_of(self, argv):
+        result = evidence.inspect_checkout(self.repo, self.base, self.output, ["src"],
+                                           {"unit": {"argv": argv}}, sandbox=DirectSandbox())
+        return result["checks"][0]
+
+    def test_passing_test_lines_are_left_out_and_counted(self):
+        (self.repo / "src/test_sample.py").write_text(SAMPLE_TESTS)
+        self.git("add", ".")
+        self.git("commit", "-qm", "tests")
+        self.output = self.git("rev-parse", "HEAD")
+        check = self.evidence_of(["python3", "-m", "unittest", "discover", "-s", "src", "-v"])
+        lines = check["evidence"].splitlines()
+        self.assertFalse(check["passed"])
+        self.assertTrue(lines[0].startswith("sandbox: "), lines[0])
+        self.assertEqual(lines[1], "omitted: 2 passing unittest results; all other output is as printed")
+        for gone in ("test_plain_pass", "test_described_pass", "A described pass"):
+            self.assertNotIn(gone, check["evidence"])
+        for kept in ("test_noisy_pass", "noise from a passing test", "test_plain_failure", "plain went wrong",
+                     "test_described_failure", "A described failure ... FAIL", "test_error", "RuntimeError: broke",
+                     "skipped 'not here'", "expected failure", "Ran 8 tests", "FAILED ("):
+            self.assertIn(kept, check["evidence"])
+
+    def test_output_without_passing_test_lines_is_unchanged(self):
+        for text in ("build ... ok\nlint (strict) ... ok", "FAIL: test_x (m.C.test_x)\nbroken ... ok",
+                     "test_x (m.C.test_x) ... FAIL\nsetup ... ok", "test_x (m.C.test_x) ... ok, but slow"):
+            with self.subTest(text):
+                self.assertEqual(self.evidence_of(["printf", "%s", text])["evidence"].split("\n", 1)[1], text)
+
+    def test_only_passing_test_lines_still_leave_evidence(self):
+        text = self.evidence_of(["printf", "%s", "test_x (m.C.test_x) ... ok"])["evidence"]
+        self.assertEqual(text.splitlines()[1:], ["omitted: 1 passing unittest results; all other output is as printed"])
 
     def test_unavailable_sandbox_stops_before_the_first_check(self):
         box = DirectSandbox(fail="no bwrap")

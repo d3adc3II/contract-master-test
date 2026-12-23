@@ -437,7 +437,9 @@ checks, approves and merges, and does not depend on a Codex subscription.
    credentials, manager state, agent sockets or LAN, and network only through an
    allowlist proxy for package registries (D3S-154,
    [verification sandbox](../knowledge/verification-sandbox.md)). Each check's
-   evidence starts with the isolation that was in force. `Check sandbox unavailable`
+   evidence starts with the isolation that was in force. Passing `unittest -v` results
+   are left out and counted on an `omitted:` line; all other output is as printed
+   (D3S-319). `Check sandbox unavailable`
    stops verification: escalate it and never run the checks another way.
 3. For a task, after `open-pr`, wait up to 20 minutes for CodeRabbit on the exact
    head. Stop waiting at the first of: a review whose `commit_id` equals the head
