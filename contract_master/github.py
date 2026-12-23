@@ -102,8 +102,12 @@ class RepoReads:
     def check_passed(self, commit, name, app_id):
         """Whether App `app_id` reported check `name` as passed on exactly `commit`."""
         runs = self._paged("/commits/" + commit + "/check-runs?check_name=" + name, "check_runs")
-        return any(isinstance(run, dict) and run.get("name") == name and (run.get("app") or {}).get("id") == app_id
-                   and run.get("head_sha") == commit and run.get("conclusion") == "success" for run in runs)
+        try:
+            return any(isinstance(run, dict) and run.get("name") == name
+                       and _or_empty(run.get("app")).get("id") == app_id
+                       and run.get("head_sha") == commit and run.get("conclusion") == "success" for run in runs)
+        except TypeError:
+            raise ProviderError("GitHub check list is unreadable; preserve review state") from None
 
     def open_pull_numbers(self):
         """The open PRs' numbers; None for an entry without one, so the caller can retry just that PR."""
