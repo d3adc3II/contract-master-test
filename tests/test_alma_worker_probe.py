@@ -5,6 +5,7 @@ import importlib.util
 import io
 import json
 import os
+import shutil
 import socket
 import subprocess
 import tempfile
@@ -252,6 +253,31 @@ class RemoteTests(unittest.TestCase):
             self.assertTrue(remote.CREDENTIAL_NAME.match(name), name)
         for name in ("PATH", "HOME", "ORCA_MCP_TOKEN", "GIT_CONFIG_GLOBAL", "OPENCODE_CONFIG"):
             self.assertFalse(remote.CREDENTIAL_NAME.match(name), name)
+
+    def environment(self, *env):
+        self.process(10, ["ORCA_TERMINAL_HANDLE=" + TERMINAL, *env])
+        try:
+            return remote.process_checks(self.find())["environment"]
+        finally:
+            shutil.rmtree(self.root / "10")
+
+    def test_orcas_own_plugin_folder_is_not_a_credential(self):
+        """Orca set this variable for the worker of the 1.4.319 probe (D3S-317)."""
+        folder = "/var/lib/orca-worker/data/Orca/claude-agent-view/59db5257e3603608ed08/orca-agent-view"
+        self.assertEqual(self.environment("CLAUDE_CODE_PLUGIN_DIRS=" + folder), "pass")
+        for value in ("", "secret", folder + ":secret", folder + "\n", folder + "/../../secret", "x" + folder,
+                      folder.replace("59db5257e3603608ed08", "secret"), folder.replace("orca-worker", "other")):
+            with self.subTest(value=value):
+                self.assertEqual(self.environment("CLAUDE_CODE_PLUGIN_DIRS=" + value), "fail")
+        for name in ("CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CODE_PLUGIN_DIRS_TOKEN", "GH_TOKEN"):
+            with self.subTest(name=name):
+                self.assertEqual(self.environment(name + "=" + folder), "fail")
+        self.assertEqual(self.environment("CLAUDE_CODE_PLUGIN_DIRS=" + folder, "CLAUDE_CODE_PLUGIN_DIRS=secret"),
+                         "fail", "a repeated name is checked each time")
+
+    def test_a_process_record_holds_no_variable_value(self):
+        self.process(10, ["ORCA_TERMINAL_HANDLE=" + TERMINAL, "GH_TOKEN=secret", "CLAUDE_CODE_PLUGIN_DIRS=secret"])
+        self.assertNotIn("secret", repr(self.find()))
 
     @unittest.skipIf(os.geteuid() == 0, "root can read everything")
     def test_path_outcomes(self):

@@ -208,6 +208,10 @@ names, and enters the oldest one's mount and network namespaces as `worker` (`ns
 `nsenter` does not copy the service's seccomp filter or SELinux domain, so the real
 worker can do no more than the checks could.
 
+A variable named like a credential fails the check. The one exception is
+`CLAUDE_CODE_PLUGIN_DIRS`, and only when its whole value is Orca's own agent-view plugin
+folder: Orca can set it for a worker (D3S-317).
+
 Nothing rechecks the result later: neither `record-probe` nor the upgrade
 preflight reruns the checks, and no later Dispatch is checked against it. The file is
 evidence for one Dispatch at the time it ran. That is why the probe record it feeds
