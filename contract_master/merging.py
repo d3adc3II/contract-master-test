@@ -16,7 +16,7 @@ GitHub may refuse a merge for a few seconds after the check is posted (405
 waits for it to settle within one bounded deadline, instead of escalating.
 """
 import time
-from . import github_app
+from . import github, github_app
 from .contracts import ContractError, ProviderError
 
 POLL_SECONDS = 5
@@ -107,8 +107,7 @@ def _merge(app, reads, hooks, number, head, clock, sleep, deadline):
             continue
         if clock() >= deadline:
             checks = reads.checks(head)
-            required = reads.required_checks(pull.base_ref)
-            failed = sorted(set(checks["failed"]) & set(required))
+            failed = github.failed_required(checks, reads.required_checks(pull.base_ref))
             if state == "blocked" and failed:
                 _stop(hooks, "Required check failed: " + ", ".join(failed))
             reason = ("Checks did not settle within " + str(WAIT_SECONDS) + " s (" + state

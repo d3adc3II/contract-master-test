@@ -20,7 +20,8 @@ class FakeDoubleTests(unittest.TestCase):
         app.runs.append(dict(run(50, "tests", conclusion="failure")))
         app.statuses.append({"context": "legacy", "state": "pending", "sha": B})
         app.statuses.append({"context": "other", "state": "failure", "sha": "c" * 40})
-        self.assertEqual(github.RepoReads(REPO, app.get).checks(B), {"pending": ["legacy"], "failed": ["tests"]})
+        self.assertEqual(github.RepoReads(REPO, app.get).checks(B), {"pending": ["legacy"], "failed": ["tests"],
+                                                                         "failed_sources": []})
         self.assertEqual(app.runs[0]["name"], "codex-verification")
 
     def test_fake_pull_defaults_to_clean(self):
@@ -143,6 +144,35 @@ class RunTests(unittest.TestCase):
         self.app.required = ["tests"]
         self.app.runs.append(run(90, "tests", conclusion="failure"))
         self.app.runs.append(run(91, "slow-optional", status="queued", conclusion=None))
+        with self.assertRaises(ContractError):
+            self.run_merge()
+        self.assertEqual(self.hooks.recorded("stop"), ["Required check failed: tests"])
+
+    def test_a_bound_required_check_stops_only_on_its_apps_failure(self):
+        bound = ("tests", 15368)
+        own = dict(run(90, "tests", conclusion="failure"), app={"id": 15368})
+        other = dict(run(90, "tests", conclusion="failure"), app={"id": 99})
+        status = {"context": "tests", "state": "failure", "sha": B}
+        for required, runs, statuses, stops in (([bound], [own], [], True), ([bound], [other], [], False),
+                                                ([bound], [], [status], False), (["tests"], [other], [], True),
+                                                (["tests"], [], [status], True)):
+            with self.subTest(required=required, runs=runs, statuses=statuses):
+                self.setUp()
+                self.set_state("blocked")
+                self.app.required, self.app.statuses = required, statuses
+                self.app.runs.extend(runs)
+                if stops:
+                    with self.assertRaises(ContractError):
+                        self.run_merge()
+                    self.assertEqual(self.hooks.recorded("stop"), ["Required check failed: tests"])
+                else:
+                    self.assertEqual(self.run_merge()["outcome"], "waiting")
+                    self.assertEqual(self.hooks.recorded("stop"), [])
+
+    def test_a_stale_required_check_stops(self):
+        self.set_state("blocked")
+        self.app.required = ["tests"]
+        self.app.runs.append(run(90, "tests", conclusion="stale"))
         with self.assertRaises(ContractError):
             self.run_merge()
         self.assertEqual(self.hooks.recorded("stop"), ["Required check failed: tests"])

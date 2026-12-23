@@ -35,9 +35,10 @@ An Orca `worker_done` settles one attempt; it is not product acceptance (workflo
    receipt is a Fail.
 3. Confirm the Codex App `d3hl-codex` (GitHub login `d3hl-codex[bot]`, the registered
    `merge_identity`) is the latest approval on the exact accepted head, and that no
-   human reviewer's latest non-comment review across the PR is `CHANGES_REQUESTED`
-   (another reviewer's approval does not clear an active human veto; workflow: Phase
-   gates steps 5-6; Governance PRs).
+   human reviewer's latest submitted decision across the PR is `CHANGES_REQUESTED`
+   (neither a comment nor a pending review replaces a decision, as in `github.py`
+   `Reviews`; another reviewer's approval does not clear an active human veto;
+   workflow: Phase gates steps 5-6; Governance PRs).
 4. Confirm the merger is the Codex App `d3hl-codex` itself, not a relay account and not
    a person (workflow: Phase gates step 5; Trust).
 5. Confirm the merged commit (`<merged>`) corresponds to the accepted head. The Codex
@@ -121,7 +122,7 @@ An Orca `worker_done` settles one attempt; it is not product acceptance (workflo
 | 3 | Merger is the Codex App | `merged_by` is `d3hl-codex` (`d3hl-codex[bot]`, type `Bot`); no relay or person merged | `merge_commit_sha` and merger JSON |
 | 4 | Merged commit corresponds | `<merged>` has exactly one parent, and `git merge-tree --write-tree <merged>^ <accepted-head>` exits 0 with the same tree as `git rev-parse <merged>^{tree}` | the parent line and both tree IDs |
 | 5 | Checks on the merged commit | every registry check ID (`required_checks`, or the governance `checks` snapshot) ran against the merged commit (`commit` equals it) and passed, or the merged and accepted trees are equal and the evidence copies the stored passing verification checks, and no branch-protection status check on it is pending or failing | per-check id, commit, `passed`, command tail, or both tree IDs when reused; pending or failing branch-protection checks, if any |
-| 6 | No human veto | no human reviewer's latest non-comment review across the PR is `CHANGES_REQUESTED` (per reviewer, regardless of head or other approvals) | review list: login, type, state, `commit_id` |
+| 6 | No human veto | no human reviewer's latest submitted decision across the PR is `CHANGES_REQUESTED` (per reviewer, regardless of head or other approvals; a comment or pending review is not a decision) | review list: login, type, state, `commit_id` |
 | 7 | Settlement is separate | `worker_done` is treated as Orca settlement only, never as acceptance | Orca receipt or task state |
 | 8 | Acceptance is the last action | checked after the command, never before it: `complete` or `review-confirm` with `author: claude` evidence ran only on a COMPLETE verdict; no separate Done write and no direct Linear write followed | command output and the task or record phase `done` |
 

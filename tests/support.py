@@ -177,7 +177,7 @@ class FakeApp:
         self.pulls, self.review_list, self.runs, self.writes = {}, [], [], []
         self.base_tip = B
         self.statuses = []  # commit statuses: {"context", "state", "sha"}
-        self.required = []  # required status-check contexts on the base branch
+        self.required = []  # required checks on the base branch: a context, or (context, App ID)
         self.texts = []  # (kind, text) sent to GitHub, kept apart from writes
         self.fail = {}
         # Looked up per read, so a test can wrap `get` to act during a read.
@@ -257,7 +257,9 @@ class FakeApp:
             return {"statuses": [s for s in self.statuses if s["sha"] == parts[1]] if first_page else []}
         if parts[:2] == ["rules", "branches"]:
             return [{"type": "required_status_checks", "parameters": {
-                "required_status_checks": [{"context": name} for name in self.required]}}]
+                "required_status_checks": [{"context": name} if isinstance(name, str)
+                                           else {"context": name[0], "integration_id": name[1]}
+                                           for name in self.required]}}]
         if parts[0] == "branches":
             return {}
         raise AssertionError("unexpected GitHub read " + path)
