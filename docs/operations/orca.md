@@ -191,7 +191,7 @@ Codex; the agent only reports and plays no part in task verification:
 | Intake desk | `10891a78-8939-40b3-9c1a-e9dba4550207` | `linear.issue_created`, `linear.issue_moved` in D3S | the same checks for that issue |
 | PR desk | `b131debd-c1bc-43b6-a927-e38048cdbeba` | weekdays 09:00-18:00, every 30 minutes, when the `prs` precheck finds a change | every check suite on each open PR's head SHA, a human's `CHANGES_REQUESTED`, merged `task/…` PRs still awaiting Claude's final confirmation |
 | PR desk | `bcb8b7f0-def8-446c-a5fd-187f442040af` | `github.pr_opened`, `github.ci_failed`, `github.review`, `github.pr_merged` in the six registered repositories | the same checks for that PR |
-| Sweepie | `b70ed51c-dead-49f0-8810-2261c46c2e46` | hourly, when the `ops` precheck finds a change or the 08:00 summary is due | `doctor` blockers, workers gone without `worker_done`, escalations, idle tasks, a missed coordinator run; pending Orca skill updates on RH3; alma-worker unreachable or its Orca version differing from RH3 or the pve-orchenv pin; the last checkout sweep (below); once a day RH3's Orca version; RH1 retired from drift monitoring |
+| Sweepie | `b70ed51c-dead-49f0-8810-2261c46c2e46` | hourly, when the `ops` precheck finds a change or the 08:00 summary is due | `doctor` blockers, workers gone without `worker_done`, escalations, idle tasks, a missed coordinator run; pending Orca skill updates on RH3; alma-worker unreachable or its Orca version differing from RH3 or the pve-orchenv pin; the upgrade gate's last outcome, or an RH3 version that did not come through it; the last checkout sweep (below); once a day RH3's Orca version; RH1 retired from drift monitoring |
 | Owner briefing | `1595e58f-8cbc-4795-b148-be1a515f361d` | weekdays 08:30 | one briefing built from the three bots above |
 
 Event automations use `--results-to chat`: the default for an automation that only
@@ -230,10 +230,15 @@ coordinator automation above triages, plans and dispatches.
 ## Checkout sweep
 
 `scripts/sweep_checkouts.py` removes finished task checkouts from `contract-master-tasks`
-([plan](../plans/sweepie.md), [ADR 0002](../adr/0002-scripted-checkout-removal.md)). It is
-a plain script, not a bot. It only reports unless it gets `--delete`, keeps anything it
-cannot check, and never removes a workspace or an ownership row. After a removal it hides
-the checkout's project in Orca, because Orca has no command that forgets one.
+and clean finished or stale non-root branch workspaces across Orca-registered repositories
+([plan](../plans/sweepie.md), [ADR 0002](../adr/0002-scripted-checkout-removal.md),
+[ADR 0003](../adr/0003-scripted-workspace-cleanup.md)). It is a plain script, not a bot.
+It only reports unless given `--delete` (task checkouts) or `--delete-workspaces` (non-root
+branch workspaces; `--skip-repo <name>` opts a repository out), keeps anything it cannot
+check, and never removes root checkouts, folder workspaces, or ownership rows. After a task
+checkout removal it hides the checkout's project in Orca, because Orca has no command that
+forgets one; non-root branch workspaces are removed with `orca worktree rm` (adding
+`--delete-branch` when the PR merged or closed).
 
 A systemd user timer on RH3 runs it on the 1st, 11th and 21st at 07:00 Singapore time.
 Install it once, from the trusted checkout:
@@ -246,11 +251,12 @@ systemctl --user start sweepie.service   # first report
 ```
 
 The result is `~/.local/state/contract-master/sweep-result.json`: `removable`, `removed`,
-`kept` with a reason for each, `idle` workspaces (no file change for 14 days) and
+`kept` with a reason for each, `workspaces` (`removable`, `removed`, `kept`), `idle`
+workspaces (root checkouts and folder workspaces with no file change for 14 days) and
 `disk_free_gb`. It is saved after each removal, so a killed run still shows what it removed. The
 `ops` precheck turns it into findings for Sweepie: `sweep:never-ran`, `sweep:missed` (no
 run for 12 days), `sweep:failed`, `sweep:not-hidden:<n>` and `sweep:list:<digest>`, which
-changes when a list does. Sweepie then reads the file and reports it.
+changes when any task checkout or workspace list does. Sweepie then reads the file and reports it.
 
 After two reported runs the owner turns removal on with `systemctl --user edit
 sweepie.service`:
@@ -258,12 +264,24 @@ sweepie.service`:
 ```ini
 [Service]
 ExecStart=
-ExecStart=/usr/bin/python3 scripts/sweep_checkouts.py --delete
+ExecStart=/usr/bin/python3 scripts/sweep_checkouts.py --delete --delete-workspaces
 ```
 
 ## Orca upgrades on RH3
 
-OrcaUP's root script in `/opt/orca` swaps the app. The swap script calls the gate as `d3`
+alma-worker comes first: it must run the new version, applied from the pve-orchenv pin, and be
+[probed](runner-verification.md#alma-worker-upgrade-probe-isolation-result). Then
+[`scripts/orcaup/rh3-swap.sh`](../../scripts/orcaup/rh3-swap.sh) swaps the app on RH3. It is the
+only swap script, for every version: never copy or edit an older one from `/opt/orca`, because
+some have no gate (2026-12-22: 1.4.319 was installed that way, D3S-312). With the new AppImage
+staged at `/opt/orca/orca-linux.AppImage.staged-<new>`, from an up-to-date `main` checkout:
+
+```sh
+sudo install -m 0755 -o root -g root scripts/orcaup/rh3-swap.sh /opt/orca/rh3-swap.sh
+sudo systemd-run --collect --unit=orcaup-rh3-swap /usr/bin/bash /opt/orca/rh3-swap.sh <new> <sha256>
+```
+
+The result is in `/opt/orca/rh3-swap-result-<new>.log`. The swap script calls the gate as `d3`
 from its own systemd unit, never from an Orca worker: it calls `freeze` after the checksum
 and before stopping Orca, and `unfreeze` after the readiness check passes
 ([plan, Part A2](../plans/host-maintenance-bot.md)):
@@ -279,12 +297,17 @@ and before stopping Orca, and `unfreeze` after the readiness check passes
    coordinator that someone else may have disabled since; a person then enables it with
    the command above and runs `unfreeze` again.
 3. After a rollback, or a stop failure, it does not unfreeze. A person checks RH3 and
-   runs `unfreeze --target <running version>`.
+   runs `unfreeze --target <running version>`. The same holds for every other abort after the
+   freeze.
 
 `check --target <new>` prints the same reasons without changing anything.
 `record-probe <dispatch-id>` records a passed alma-worker probe. The outcome is in
 `~/.local/state/contract-master/orca-upgrade.json`; Sweepie reports it as
-`upgrade:<target>:<outcome>` until it is `done`.
+`upgrade:<target>:<outcome>` until it is `done`. The file also keeps `gated`, the last version
+upgraded through the gate. When RH3 runs any other version, Sweepie reports
+`upgrade:ungated:rh3=<version>`: somebody skipped the gate. The finding stays until the next
+upgrade that goes through the gate; a rollback does not clear it. While the coordinator is frozen
+for a version, Sweepie reports only the unfinished outcome for that version.
 
 ## Renovate runner
 
