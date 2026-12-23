@@ -18,6 +18,10 @@ of the wrong type, such as `""`, counted as no App. None of this has been seen i
 routine asks before its first write, so a refusal there writes nothing to GitHub. A missing or null
 `app` still means the check did not pass.
 
+Only runs of the asked name are checked, and the read stops at the first run that passed: a bad run
+after it does not change the answer. An `app` object without a usable `id` still counts as not
+passed, as before.
+
 ## Rejected
 
 - **Reading each run through `_run`**, as `checks` does. It would also refuse an entry that is not an
