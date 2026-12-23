@@ -46,7 +46,10 @@ def isolation_line(isolation, refused, commit):
 
 
 # One passing result of `unittest -v`; a test with a docstring prints its name and result on two lines.
-PASSING_TEST = re.compile(r"^test\w* \([\w.]+\)(?:\n[^\n]*)? \.\.\. ok(?:\n|\Z)", re.MULTILINE)
+# A test can print "ok" itself and then fail, so the next test or the summary must follow directly.
+TEST_NAME = r"test\w* \([\w.]+\)"
+PASSING_TEST = re.compile("^" + TEST_NAME + r"(?:\n(?:(?! \.\.\. )[^\n])*)? \.\.\. ok(?:\n(?=" + TEST_NAME
+                          + r"|\n[=-]{70}\n)|\Z)", re.MULTILINE)
 
 
 def without_passing_tests(output):

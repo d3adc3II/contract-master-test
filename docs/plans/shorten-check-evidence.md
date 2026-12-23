@@ -18,9 +18,12 @@ the evidence by hand.
 `evidence.run_checks` removes passing `unittest -v` results from each check's output and adds one
 line after the sandbox line: `omitted: N passing unittest results; all other output is as printed`.
 
-- Only a complete passing result goes: a test name, its dotted class in brackets, and `... ok`. A test
+- Only a complete passing result goes: a test name, its dotted path in brackets, and `... ok`. A test
   with a docstring prints its name and its result on two lines, and both go.
-- Failures, errors, skips, warnings, the summary and a passing test that printed something stay.
+- The next test or the summary must follow directly. A test can print `ok` itself and then fail; its
+  lines stay.
+- Failures, errors, skips, warnings and the summary stay, and so does everything a test printed. A
+  passing test that printed to stderr also keeps its name; one that printed to stdout does not.
 - Output without such lines, like that of the npm and pytest checks, does not change.
 - `passed` still comes from the exit code, never from the text.
 
@@ -31,8 +34,7 @@ Stored evidence of earlier verifications is not rewritten.
 
 - **Trimming in the wrappers.** The verdict must repeat the check results it was given, and the
   coordinator pastes them, so they must be short before the prompt is written.
-- **Dropping `-v` from the registered check.** It would fix one repository's log, and lose the name
-  of a test that hangs or prints noise.
+- **Dropping `-v` from the registered check.** It would fix one repository's log only.
 - **A size limit that cuts any output.** It could cut a failure. A check that prints more than 128 KB
   of other output still fails to start the verifier, and the coordinator escalates.
 - **Sending the prompt by stdin or file.** Not checked for `agy`; it would remove the limit but keep a
@@ -41,4 +43,4 @@ Stored evidence of earlier verifications is not rewritten.
 ## Tests
 
 `tests/test_evidence.py` runs a real `unittest -v` sample with every kind of result, and checks that
-similar lines from other tools stay.
+similar lines from other tools stay. The sample includes tests that print `ok` and then fail.
