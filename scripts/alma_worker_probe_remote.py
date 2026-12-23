@@ -26,9 +26,19 @@ PATHS = (
 )
 CREDENTIAL_NAME = re.compile(
     r"(GH|GITHUB|LINEAR|OP|ANTHROPIC|CLAUDE|OPENAI|CODEX|GEMINI|GOOGLE|MEM0|AWS|CONTRACT_MASTER)_|SSH_AUTH_SOCK$")
+# Orca sets this for a worker it starts in a terminal: the folder of its own agent-view plugin.
+PLUGIN_DIRS = "CLAUDE_CODE_PLUGIN_DIRS"
+PLUGIN_FOLDER = re.compile(rb"/var/lib/orca-worker/data/Orca/claude-agent-view/[0-9a-f]{20}/orca-agent-view")
 SERVICE = "/orca-worker.service"
 BLOCKED = (errno.ENOENT, errno.ENOTDIR, errno.EACCES, errno.EPERM)
 UNREACHED = (errno.EPERM, errno.EACCES, errno.ENETUNREACH, errno.EHOSTUNREACH, errno.ETIMEDOUT)
+
+
+def credential(name, value):
+    """Named like a credential. Orca's plugin variable is excused only when that folder is its whole value."""
+    if name == PLUGIN_DIRS and PLUGIN_FOLDER.fullmatch(value):
+        return False
+    return bool(CREDENTIAL_NAME.match(name))
 
 
 def processes(root, uid, terminal):
@@ -47,7 +57,8 @@ def processes(root, uid, terminal):
         if int(status["Uid"].split()[0]) == uid and (b"ORCA_TERMINAL_HANDLE", b"=", terminal.encode()) in env:
             found.append({"pid": int(folder.name), "start": start, "cgroup": cgroup.strip(),
                           "caps": int(status["CapEff"], 16), "nnp": status["NoNewPrivs"].strip(),
-                          "names": [name.decode(errors="replace") for name, _, _ in env]})
+                          "credentials": any(credential(name.decode(errors="replace"), value)
+                                             for name, _, value in env)})
     return sorted(found, key=lambda item: (item["start"], item["pid"]))
 
 
@@ -56,7 +67,7 @@ def process_checks(found):
         "service": all(line.endswith(SERVICE) or SERVICE + "/" in line
                        for item in found for line in item["cgroup"].splitlines()),
         "privileges": all(item["caps"] == 0 and item["nnp"] == "1" for item in found),
-        "environment": not any(CREDENTIAL_NAME.match(name) for item in found for name in item["names"]),
+        "environment": not any(item["credentials"] for item in found),
     }
     return {name: "pass" if proven else "fail" for name, proven in proofs.items()}
 
