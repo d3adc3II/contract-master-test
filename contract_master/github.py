@@ -35,24 +35,27 @@ def _actor(value):
     return Actor(value.get("login"), value.get("type")) if isinstance(value, dict) else None
 
 
+def _label_names(labels):
+    """The names of a PR's labels; an entry without a name is left out, and no list means no labels."""
+    if not isinstance(labels, list):
+        return ()
+    return tuple(item["name"] for item in labels if isinstance(item, dict) and isinstance(item.get("name"), str))
+
+
 def parse_pull(value):
     """One PR reply, single or list endpoint, as a `Pull`; ProviderError when it cannot be read."""
-    head = value.get("head") if isinstance(value, dict) else None
-    base = value.get("base") if isinstance(value, dict) else None
-    if (not isinstance(head, dict) or not isinstance(base, dict)
-            or not isinstance(value.get("number"), int) or isinstance(value["number"], bool)
-            or not isinstance(value.get("state"), str) or not isinstance(head.get("sha"), str) or not head["sha"]
-            or not isinstance(base.get("ref"), str) or not base["ref"]):
-        raise ProviderError("GitHub PR reply is unreadable; preserve review state")
-    labels = value.get("labels") if isinstance(value.get("labels"), list) else []
+    try:
+        number, state, head, base = _id(value["number"]), _text(value["state"]), value["head"], value["base"]
+        head_sha, base_ref = _filled(head["sha"]), _filled(base["ref"])
+    except (KeyError, TypeError):
+        raise ProviderError("GitHub PR reply is unreadable; preserve review state") from None
     return Pull(
-        number=value["number"], url=value.get("html_url") or value.get("url"), state=value["state"],
+        number=number, url=value.get("html_url") or value.get("url"), state=state,
         merged=bool(value.get("merged") or value.get("merged_at")), merged_by=_actor(value.get("merged_by")),
         merge_commit_sha=value.get("merge_commit_sha"), closed_at=value.get("closed_at"),
-        head_sha=head["sha"], head_ref=head.get("ref"), head_repo=(head.get("repo") or {}).get("full_name"),
-        base_ref=base["ref"], author=_actor(value.get("user")) or Actor(None, None),
-        draft=bool(value.get("draft")),
-        labels=tuple(item["name"] for item in labels if isinstance(item, dict) and isinstance(item.get("name"), str)),
+        head_sha=head_sha, head_ref=head.get("ref"), head_repo=(head.get("repo") or {}).get("full_name"),
+        base_ref=base_ref, author=_actor(value.get("user")) or Actor(None, None),
+        draft=bool(value.get("draft")), labels=_label_names(value.get("labels")),
         mergeable_state=value.get("mergeable_state"), changed_files=value.get("changed_files"),
         commits=value.get("commits"))
 
@@ -246,6 +249,27 @@ def _is_id(value):
     return isinstance(value, int) and not isinstance(value, bool)
 
 
+def _id(value):
+    """`value`, a GitHub ID; TypeError for anything else."""
+    if not _is_id(value):
+        raise TypeError("not an ID")
+    return value
+
+
+def _text(value):
+    """`value`, a string; TypeError for anything else."""
+    if not isinstance(value, str):
+        raise TypeError("not a string")
+    return value
+
+
+def _filled(value):
+    """`value`, a string that is not empty; TypeError for anything else."""
+    if not _text(value):
+        raise TypeError("empty")
+    return value
+
+
 def _required(context, app_id):
     """One required check; classic protection's App ID -1 also means any source."""
     if not isinstance(context, str) or not (app_id is None or _is_id(app_id)):
@@ -254,14 +278,19 @@ def _required(context, app_id):
 
 
 def _run(run):
-    """A check run as a `_Run`, with App ID None when it names no App; ProviderError when unreadable."""
-    app = run.get("app") if isinstance(run, dict) else None
-    if (not isinstance(run, dict) or not _is_id(run.get("id"))
-            or not isinstance(run.get("name"), str) or not isinstance(run.get("status"), str)
-            or "conclusion" not in run or not isinstance(run["conclusion"], (str, type(None)))
-            or not (app is None or (isinstance(app, dict) and _is_id(app.get("id"))))):
-        raise ProviderError("GitHub check list is unreadable; preserve review state")
-    return _Run(run["id"], run["name"], run["status"], run["conclusion"], app and app["id"])
+    """A check run as a `_Run`, with App ID None when it names no App."""
+    app, conclusion = run.get("app"), run["conclusion"]
+    return _Run(_id(run["id"]), _text(run["name"]), _text(run["status"]),
+                None if conclusion is None else _text(conclusion), None if app is None else _id(app["id"]))
+
+
+def _latest(runs, key):
+    """The run with the highest ID for each `key(run)`."""
+    latest = {}
+    for run in runs:
+        if key(run) not in latest or run.id > latest[key(run)].id:
+            latest[key(run)] = run
+    return latest.values()
 
 
 def _failed(run):
@@ -269,11 +298,8 @@ def _failed(run):
 
 
 def _status(status):
-    """A commit status as (context, state); ProviderError when unreadable."""
-    if (not isinstance(status, dict) or not isinstance(status.get("context"), str)
-            or not isinstance(status.get("state"), str)):
-        raise ProviderError("GitHub check list is unreadable; preserve review state")
-    return status["context"], status["state"]
+    """A commit status as (context, state)."""
+    return _text(status["context"]), _text(status["state"])
 
 
 FAILED_CONCLUSIONS = ("failure", "cancelled", "timed_out", "action_required", "startup_failure", "stale")
@@ -283,17 +309,17 @@ FAILED_STATES = ("failure", "error")
 def summarize_checks(runs, statuses):
     """Pending and failed names (latest check run per name, every commit status), and
     `failed_sources`: [name, App ID] of each App's latest check run of a name that failed."""
-    runs, statuses = [_run(run) for run in runs], [_status(status) for status in statuses]
-    by_name, by_app = {}, {}
-    for run in runs:
-        for latest, key in ((by_name, run.name), (by_app, (run.name, run.app_id))):
-            if key not in latest or run.id > latest[key].id:
-                latest[key] = run
-    pending = [run.name for run in by_name.values() if run.status != "completed"]
-    failed = [run.name for run in by_name.values() if _failed(run)]
+    try:
+        runs, statuses = [_run(run) for run in runs], [_status(status) for status in statuses]
+    except (KeyError, TypeError, AttributeError):
+        raise ProviderError("GitHub check list is unreadable; preserve review state") from None
+    by_name = _latest(runs, lambda run: run.name)
+    by_app = _latest(runs, lambda run: (run.name, run.app_id))
+    pending = [run.name for run in by_name if run.status != "completed"]
+    failed = [run.name for run in by_name if _failed(run)]
     pending += [context for context, state in statuses if state == "pending"]
     failed += [context for context, state in statuses if state in FAILED_STATES]
-    sources = [[run.name, run.app_id] for run in by_app.values() if _failed(run) and run.app_id is not None]
+    sources = [[run.name, run.app_id] for run in by_app if _failed(run) and run.app_id is not None]
     return {"pending": sorted(set(pending)), "failed": sorted(set(failed)), "failed_sources": sorted(sources)}
 
 
@@ -301,8 +327,8 @@ def failed_required(checks, required):
     """The names of `required` checks that failed: a check bound to an App only by that App's
     latest check run, an unbound one by name, as `checks["failed"]` lists it."""
     return sorted({check.context for check in required
-                   if (check.app_id is None and check.context in checks["failed"])
-                   or (check.app_id is not None and [check.context, check.app_id] in checks["failed_sources"])})
+                   if (check.context in checks["failed"] if check.app_id is None
+                       else [check.context, check.app_id] in checks["failed_sources"])})
 
 
 def gh_get(path):

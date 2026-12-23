@@ -273,7 +273,8 @@ class ChecksTests(unittest.TestCase):
                     {**good, "app": {"id": None}}):
             with self.subTest(run=bad), self.assertRaises(ProviderError):
                 self.checks([good, bad], [])
-        for bad in ("text", {"state": "failure"}, {"context": "legacy"}, {"context": 5, "state": "failure"}):
+        for bad in ("text", {"state": "failure"}, {"context": "legacy"}, {"context": 5, "state": "failure"},
+                    {"context": "legacy", "state": None}):
             with self.subTest(status=bad), self.assertRaises(ProviderError):
                 self.checks([], [bad])
 
