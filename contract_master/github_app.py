@@ -151,7 +151,7 @@ def _refusal_reason(refusal):
 def http(method, path, body=None, auth=None):
     """GitHub's answer to one request, as read from its JSON.
 
-    GitHubWriteError when GitHub refuses; any other ProviderError when no whole answer arrived. After a write
+    GitHubWriteError when GitHub refuses; any other ProviderError when no readable answer arrived. After a write
     that second case leaves open whether GitHub did it, so callers read the state again before they repeat it."""
     data = None if body is None else json.dumps(body).encode()
     request = urllib.request.Request(API + path, method=method, data=data)

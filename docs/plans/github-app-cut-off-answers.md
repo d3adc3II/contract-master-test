@@ -12,8 +12,8 @@ The manager opens, approves and merges PRs through `github_app.http`. After a `P
 its state and the next turn retries. Some answers raised another error instead:
 
 1. **An answer that is cut off, is not JSON or is not valid HTTP** (`IncompleteRead`, `JSONDecodeError`,
-   `BadStatusLine`). `HTTPException` is neither an `OSError` nor a `ValueError`, so the CLI ended in a
-   traceback.
+   `BadStatusLine`). The CLI already reported the JSON error, as a `ValueError`. The other two are an
+   `HTTPException`, which it does not catch, so it ended in a traceback.
 2. **A refusal whose reason cannot be read.** Its status was lost too, and the merge routine decides by the
    status: after 405, 409 or 422 it reads the PR again.
 3. **A token answer that is not an object** (`AttributeError`).
@@ -37,5 +37,5 @@ its state and the next turn retries. Some answers raised another error instead:
 
 ## Not in this change
 
-A successful answer to `open_pull` without a `number` still raises `KeyError`, which the CLI reports by name.
-The next run finds the PR by its branch.
+A successful JSON answer to `open_pull` that is not a PR still raises `KeyError` or `TypeError`. The next run
+finds the PR by its branch.
