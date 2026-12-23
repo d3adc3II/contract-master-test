@@ -393,6 +393,7 @@
         "ansible/e2e_down.yml",
         "ansible/e2e_up.yml",
         "ansible/e2e_vars.yml",
+        "ansible/openbot.yml",
         "ansible/roles",
         "ansible/site.yml",
         "ansible/tasks",

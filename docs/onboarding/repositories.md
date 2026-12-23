@@ -76,7 +76,7 @@ pve-orchenv 2026-11-07; subscription-tracker 2026-11-29):
 | `d3-corp/cf-mcp-gw` | Cloudflare MCP Gateway | `repo:cf-mcp-gw` | root plan/runbook `*.md`, `docs`, `package.json`, `package-lock.json`, `pilot.example.json` | `typecheck`, `docs`, `secrets`, `tests` |
 | `d3-corp/action1-dashboard` | Action1 Dashboard | `repo:action1-dashboard` | `README.md`, `VALIDATION.md`, `CLOUDFLARE.md`, `features.md`, `dashboard/README.md`, `docs`, `package.json`, `package-lock.json`, `src`, `test` | `test` |
 | `d3-corp/corp-integrated-dashboard` | Corp Integrated Dashboard | `repo:corp-integrated-dashboard` | `README.md`, `docs`, `src`, `server`, `package.json`, `package-lock.json`, `mcp-app.html`, `vite.mcp.config.ts` | `typecheck`, `build` |
-| `d3hl/pve-orchenv` | PVE Orchestration Env | `repo:pve-orchenv` | `docs`, `build/README.md`, `bootserver/answer/answer`, `bootserver/answer/tests`, `ansible/roles`, `ansible/tasks`, `ansible/tests`, `ansible/{site,e2e_up,e2e_down,e2e_vars,worker}.yml` | `test`, `lint` |
+| `d3hl/pve-orchenv` | PVE Orchestration Env | `repo:pve-orchenv` | `docs`, `build/README.md`, `bootserver/answer/answer`, `bootserver/answer/tests`, `ansible/roles`, `ansible/tasks`, `ansible/tests`, `ansible/{site,e2e_up,e2e_down,e2e_vars,worker,openbot}.yml` | `test`, `lint` |
 | `d3hl/subscription-tracker` | Subscription Tracker | `repo:subscription-tracker` | `src`, `tests`, `package.json`, `package-lock.json`, `tsconfig.json`, `vitest.config.ts`, `.gitignore`, `README.md` | `test`, `typecheck` |
 
 Use `repo:cf-mcp-gw` for Cloudflare setup and workflow tasks,
@@ -131,7 +131,9 @@ start and destroy the worker VM through the Proxmox API. That playbook is operat
 tasks may write it and test it offline, but never run it. No check was added. `test`
 collects only `bootserver/answer/tests`, so it covers the playbook's behaviour only once a
 task adds offline tests there; this scope change adds none. `lint` runs `ansible-lint` on
-`ansible/`, which includes the new playbook.
+`ansible/`, which includes the new playbook. It was widened again on
+2026-12-24 for the OpenBot VM (D3S-323): `ansible/openbot.yml`, the planned playbook to
+provision, start, destroy and configure that VM, under the same operator-only rule.
 
 `d3hl/subscription-tracker` (registered 2026-11-29) is the owner's local, single-user
 subscription tracker (TypeScript, Hono, `better-sqlite3`, Vitest). It was onboarded with
