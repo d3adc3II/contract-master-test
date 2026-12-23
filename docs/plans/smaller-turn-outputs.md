@@ -1,6 +1,6 @@
 # Smaller coordinator turn outputs (D3S-186)
 
-Manual manager change (`docs/policies/superpowers.md`, "Manual manager changes").
+Manual manager change (`docs/policies/skills.md`, "Manual manager changes").
 Part of initiative I-4; follows Phases 2 and 3 of the
 [coordinator token reduction](coordinator-token-reduction.md) plan.
 

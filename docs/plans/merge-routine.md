@@ -1,7 +1,7 @@
 # One merge routine for codex-merge and review-merge (D3S-178)
 
 Manual manager change, I-3 Wave 2. Design agreed in a chat session on 2026-12-07.
-Implemented by Claude in that session (`docs/policies/superpowers.md`, "Manual
+Implemented by Claude in that session (`docs/policies/skills.md`, "Manual
 manager changes"). Code outside `governance_review.allowed_paths`, so a person merges.
 
 **Goal:** the task merge (`Manager.codex_merge`) and the governance merge

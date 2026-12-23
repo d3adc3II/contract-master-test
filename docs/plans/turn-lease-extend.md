@@ -3,7 +3,7 @@
 Manual manager change, initiative I-4 (cut coordinator token cost), after Phase 4 of
 [coordinator-token-reduction.md](coordinator-token-reduction.md). Design agreed in a
 chat session on 2026-12-11 and implemented by Claude in that session
-(`docs/policies/superpowers.md`, "Manual manager changes"). It changes
+(`docs/policies/skills.md`, "Manual manager changes"). It changes
 `contract_master/turns.py`, which is outside `governance_review.allowed_paths`, so a
 person merges after Antigravity review and a `cm-trust-review`.
 

@@ -1,7 +1,7 @@
 # Renovate pull requests for registered repositories: implementation plan (D3S-191)
 
 > Manual manager change. Claude implements it in the owner's chat session, test first
-> (`docs/policies/superpowers.md`, "Manual manager changes"). Steps use `- [ ]` checkboxes.
+> (`docs/policies/skills.md`, "Manual manager changes"). Steps use `- [ ]` checkboxes.
 
 **Goal:** the runner opens Renovate's weekly patch/minor group as a pull request in the repositories
 listed in `pull_requests` (subscription-tracker only), and keeps everything else behind dashboard approval.

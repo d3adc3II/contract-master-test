@@ -1,7 +1,7 @@
 # Children completeness ignores the depth-limit flag (contract-master-v92)
 
 Manual manager change for Beads bug `contract-master-v92`, requested by the owner on
-2026-12-15 and made by Claude in that chat session (`docs/policies/superpowers.md`,
+2026-12-15 and made by Claude in that chat session (`docs/policies/skills.md`,
 "Manual manager changes").
 
 ## Problem

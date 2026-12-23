@@ -1,6 +1,6 @@
 # Follow-up warning hook (D3S-185)
 
-Manual manager change (`docs/policies/superpowers.md`, "Manual manager changes").
+Manual manager change (`docs/policies/skills.md`, "Manual manager changes").
 Part of initiative I-4, [coordinator token reduction](coordinator-token-reduction.md).
 
 ## Why

@@ -1,6 +1,6 @@
 # Host maintenance: Orca drift and dependency updates
 
-Manual manager change (`docs/policies/superpowers.md`, "Manual manager changes").
+Manual manager change (`docs/policies/skills.md`, "Manual manager changes").
 Status: in progress (revised 2026-12-24). Part A (D3S-189), Part B (D3S-190) and Part D (D3S-188)
 are done; Part C (D3S-191) is merged and rolling out: subscription-tracker since 2026-12-18,
 corp-integrated-dashboard since 2026-12-21.

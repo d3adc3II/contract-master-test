@@ -1,6 +1,6 @@
 # Renovate runner (D3S-190)
 
-Manual manager change (`docs/policies/superpowers.md`, "Manual manager changes"). Design approved by
+Manual manager change (`docs/policies/skills.md`, "Manual manager changes"). Design approved by
 the owner on 2026-12-17. Implements the runner of [Host maintenance, Part B](host-maintenance-bot.md).
 
 ## Why

@@ -1,6 +1,6 @@
 # Coordinator token and cost reduction
 
-Manual manager change (`docs/policies/superpowers.md`, "Manual manager changes"),
+Manual manager change (`docs/policies/skills.md`, "Manual manager changes"),
 one PR per phase. Owner rulings are under "Settled"; no decision is open.
 
 ## Evidence

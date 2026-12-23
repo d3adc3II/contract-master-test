@@ -1,7 +1,7 @@
 # Settle tasks whose PR was merged or closed outside the Codex App (D3S-179)
 
 Manual manager change, I-3 Wave 2. Design agreed in a chat session on 2026-12-08.
-Implemented by Claude in that session (`docs/policies/superpowers.md`, "Manual
+Implemented by Claude in that session (`docs/policies/skills.md`, "Manual
 manager changes"). Code outside `governance_review.allowed_paths`, so a person merges.
 Built on the D3S-178 branch (`d3s-178-merge-routine`, PR #106): both change `manager.py`.
 

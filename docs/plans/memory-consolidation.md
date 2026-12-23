@@ -1,7 +1,7 @@
 # Consolidate project memory (D3S-177)
 
 Manual manager change, I-3 Wave 1. Design agreed in a chat session on 2026-12-07.
-Implemented by Claude in that session (`docs/policies/superpowers.md`, "Manual
+Implemented by Claude in that session (`docs/policies/skills.md`, "Manual
 manager changes"); merged by Antigravity review with the Codex App, or by a person.
 
 **Goal:** each memory store has one job, and no project knowledge lives where the

@@ -1,7 +1,7 @@
 # cm-completion skill
 
 Manual manager change. Requested by the owner in a chat session on 2026-12-08 and
-implemented by a dispatched DeepSeek worker (`docs/policies/superpowers.md`, "Manual
+implemented by a dispatched DeepSeek worker (`docs/policies/skills.md`, "Manual
 manager changes"). Adds one project skill; no manager code changes.
 
 **Goal:** give Claude a checklist it must satisfy in the done phase, before a Linear

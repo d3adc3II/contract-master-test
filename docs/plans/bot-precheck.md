@@ -1,6 +1,6 @@
 # Bot precheck: wake Ops watch and PR desk only when findings change
 
-Manual manager change (`docs/policies/superpowers.md`, "Manual manager changes").
+Manual manager change (`docs/policies/skills.md`, "Manual manager changes").
 
 ## Why
 

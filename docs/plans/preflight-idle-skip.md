@@ -1,6 +1,6 @@
 # Preflight idle-skip (D5)
 
-Manual manager change (`docs/policies/superpowers.md`, "Manual manager changes").
+Manual manager change (`docs/policies/skills.md`, "Manual manager changes").
 Builds Phase 3 item 2 of the [coordinator token reduction](coordinator-token-reduction.md)
 plan, which D5 had left unbuilt. The owner chose option C on 2026-12-13.
 

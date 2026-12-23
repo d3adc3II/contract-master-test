@@ -1,7 +1,7 @@
 # Current-state HANDOFF and no coordinator turn log (D3S-176)
 
 Manual manager change, I-3 Wave 1. Approved design: chat session 2026-12-07.
-Implemented by Claude in that session (`docs/policies/superpowers.md`, "Manual
+Implemented by Claude in that session (`docs/policies/skills.md`, "Manual
 manager changes"). `docs/operations/history.md` and `orca.md` are outside
 `governance_review.allowed_paths`, so a person merges this PR.
 

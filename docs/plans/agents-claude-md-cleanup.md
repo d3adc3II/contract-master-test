@@ -1,7 +1,7 @@
 # Clean up AGENTS.md and CLAUDE.md (D3S-175)
 
 Manual manager change, I-3 Wave 1. Approved design: chat session 2026-12-07.
-Implemented by Claude in that session (`docs/policies/superpowers.md`, "Manual
+Implemented by Claude in that session (`docs/policies/skills.md`, "Manual
 manager changes"); merged by Antigravity review with the Codex App, or by a person.
 
 **Goal:** AGENTS.md and CLAUDE.md are short, current and agree with the workflow
