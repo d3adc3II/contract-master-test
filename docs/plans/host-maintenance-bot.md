@@ -8,8 +8,9 @@ Part A2 was redesigned without RH1, which was retired on 2026-12-16, and reduced
 around the existing OrcaUP swap on 2026-12-17. The 2026-12-19 alma-worker probe passed and
 was recorded, and 1.4.314 went through the gate the same day. On 2026-12-22, 1.4.319 was swapped
 in without it, by a script that matches the older 1.4.308 one. D3S-312 therefore keeps one gated
-swap script in this repository and reports a version that skipped the gate. Remaining for
-Part A2: alma-worker on 1.4.319 (D3S-311) and probed, then the next version through that script.
+swap script in this repository and reports a version that skipped the gate. alma-worker
+followed on 1.4.319 (D3S-311) and its probe was recorded on 2026-12-24. Remaining for Part A2: the
+next version through that script.
 Tracking issue: D3S-187.
 
 Revision note: the first draft proposed a custom advisory bot that parsed manifests,

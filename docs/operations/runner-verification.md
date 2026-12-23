@@ -244,6 +244,24 @@ A real read-only probe Dispatch on `alma-worker` passed and was recorded on
   (2026-12-18T03:20:26Z, D3S-263) sets
   `worker_host_orca_version: "1.4.311"`.
 
+## alma-worker upgrade probe evidence (2026-12-24)
+
+After alma-worker moved to Orca 1.4.319 (D3S-311), a read-only probe Dispatch passed and was
+recorded on 2026-12-24 SGT, with agent `opencode2` in a terminal:
+
+- Run `run_6963e7178e6e`, Task `task_4dc49126f963`, Dispatch `ctx_dce26599b47c`.
+- `python3 scripts/alma_worker_probe.py ctx_dce26599b47c` exited 0. The isolation result had
+  `endpoint_reachable_from_rh3: true`, `coordinator_credentials_blocked: true`,
+  `app_version: "1.4.319"`, `checked_at: 2026-12-23T21:02:12+00:00`, and all 22 checks `pass`.
+- Checked independently on the VM: the worktree was clean with no new commit, and OpenCode's
+  `session_v2` row records `{"id":"deepseek-v4.1-flash","providerID":"opencode-go"}`.
+- The worker was released, and `python3 scripts/orca_upgrade_gate.py record-probe
+  ctx_dce26599b47c` exited 0. The record has `passed: true`, `app_version: 1.4.319`,
+  `pin_version: 1.4.319` and `pin_commit: e5d0d4897b6697370949098f613c0a7630508091`.
+- The first probe of 1.4.319 (Dispatch `ctx_e05d33d87ceb`) failed on `environment` alone, because
+  of Orca's own plugin folder variable. It is not recorded; D3S-317 fixed the check
+  ([plan](../plans/probe-plugin-dirs.md)).
+
 ## alma-worker OpenCode Go probe (2026-12-08)
 
 After pve-orchenv D3S-182 (merged `01ca47b`) pinned `opencode-go/deepseek-v4.1-flash` in

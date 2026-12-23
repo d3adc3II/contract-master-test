@@ -36,5 +36,6 @@ If Orca changes the folder's layout, the probe fails again and a person looks at
 
 ## After the merge
 
-Run a new probe Dispatch, `record-probe`, and add the evidence to
-`docs/operations/runner-verification.md`. The failed Dispatch is not recorded.
+Done on 2026-12-24: a new probe Dispatch passed and was recorded
+([evidence](../operations/runner-verification.md#alma-worker-upgrade-probe-evidence-2026-12-24)).
+The failed Dispatch is not recorded.
